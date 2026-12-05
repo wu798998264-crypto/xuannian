@@ -1,0 +1,13 @@
+name: Check native pasteboard writes
+on:
+  push:
+    branches: [codex/mac-pasteboard-diagnostics-20261206]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: node tests/check-native-board.cjs
