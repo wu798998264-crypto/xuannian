@@ -9867,7 +9867,9 @@ ipcMain.handle('file:getIcon', async (_event, filePath) => {
     fileIconCache.set(cacheKey, cached);
     return cached;
   }
-  const pending = app.getFileIcon(resolvedPath, { size: 'large' })
+  // Electron's native macOS icon loader supports only small and normal.
+  const iconSize = process.platform === 'darwin' ? 'normal' : 'large';
+  const pending = app.getFileIcon(resolvedPath, { size: iconSize })
     .then((image) => {
       if (!image || image.isEmpty()) return '';
       const size = image.getSize();

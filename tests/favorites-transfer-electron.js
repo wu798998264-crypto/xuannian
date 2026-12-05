@@ -65,10 +65,7 @@ function runDriver(mode, archive) {
       }
       if (child.error) throw child.error;
       assert(completed, `Electron ${operation} ended before all assertions and normal shutdown (${child.signal || child.status})`);
-      // Accept a macOS shutdown SIGTRAP only after a fresh, operation-specific
-      // marker proves all assertions completed and the production quit flush ran.
-      const macShutdownTrap = process.platform === 'darwin' && child.signal === 'SIGTRAP';
-      assert(child.status === 0 || macShutdownTrap, `Electron ${operation} failed (${child.signal || child.status})`);
+      assert.equal(child.status, 0, `Electron ${operation} failed (${child.signal || child.status})`);
       if (nativeBoard) {
         const expected = JSON.parse(fs.readFileSync(path.join(profile, operation + '.pasteboard.json'), 'utf8'));
         nativeBoard.verifyNativeContents(previousCount, expected);
@@ -247,6 +244,13 @@ async function runElectron(mode, archive, profile) {
   assert.equal(preview.width, imageBytes.readUInt32BE(16));
   assert.equal(preview.height, imageBytes.readUInt32BE(20));
   trace('Decoded the imported PNG');
+  if (process.platform === 'darwin') {
+    for (const { path: file } of incoming.attachments.filter(item => ['file', 'folder'].includes(item.kind))) {
+      const icon = await evaluate(`nativeAPI.getFileIcon(${JSON.stringify(file)})`);
+      assert.match(icon, /^data:image\/png;base64,/, 'imported files and folders must have a native icon');
+    }
+    trace('Loaded native file and folder icons');
+  }
   await evaluate(`document.querySelector('[data-note-card="' + CSS.escape(${JSON.stringify(textOnly.id)}) + '"]').click()`);
   await waitFor(() => copiedText === plainPrompt, 'copying the imported prompt card into the isolated clipboard');
   trace('Copied the imported text card');
