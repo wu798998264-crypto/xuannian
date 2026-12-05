@@ -28,6 +28,7 @@ const {
 } = require('./data-persistence');
 const { mergeImportedFavorites, favoriteContentCounts } = require('./favorites-backup');
 const { exportFavoritesArchive, importFavoritesArchive } = require('./favorites-package');
+const { writeMacFilesToClipboard } = require('./mac-file-clipboard');
 const { FileSearchService, fileTypeForPath } = require('./file-search');
 const {
   copyMediaToFavorites,
@@ -779,13 +780,14 @@ function normalizeExistingFilePaths(filePaths) {
   const seen = new Set();
   const files = [];
   for (const value of Array.isArray(filePaths) ? filePaths : [filePaths]) {
-    const input = String(value || '').trim();
+    const raw = String(value || '');
+    const input = process.platform === 'darwin' ? raw : raw.trim();
     if (!input || !path.isAbsolute(input) || !fs.existsSync(input)) continue;
     let normalized = path.normalize(input);
     try {
       normalized = fs.realpathSync.native(normalized);
     } catch {}
-    const key = normalized.toLocaleLowerCase('en-US');
+    const key = process.platform === 'darwin' ? normalized : normalized.toLocaleLowerCase('en-US');
     if (seen.has(key)) continue;
     seen.add(key);
     files.push(normalized);
@@ -7215,7 +7217,28 @@ function copyFileToClipboard(filePaths, action = 'copy', text = '', options = {}
       return;
     }
     const effect = String(action || '').toLowerCase() === 'cut' ? 'cut' : 'copy';
-    const clipboardText = String(text || '').trim();
+    const rawText = String(text || '');
+    const clipboardText = process.platform === 'darwin' ? rawText : rawText.trim();
+    const richImageComposite = process.platform !== 'darwin' && !!clipboardText
+      && files.length === 1
+      && isImageFile(files[0])
+      && (() => {
+        try { return fs.statSync(files[0]).size <= 4 * 1024 * 1024; } catch { return false; }
+      })();
+    const textHash = clipboardText ? crypto.createHash('sha256').update(clipboardText).digest('hex') : '';
+    const clipboardDigest = `file:${effect}:${richImageComposite ? 'rich-image:' : ''}${files.join('|')}${textHash ? `:text:${textHash}` : ''}`;
+    if (process.platform === 'darwin') {
+      writeMacFilesToClipboard(files, clipboardText).then((copied) => {
+        if (copied) {
+          rememberSelfClipboardDigest(clipboardDigest, 1200);
+          lastClipboardDigest = clipboardDigest;
+          suppressTextClipboardUntil = Date.now() + 2500;
+          suppressFileClipboardUntil = Date.now() + 2500;
+        }
+        resolve(copied);
+      }, () => resolve(false));
+      return;
+    }
     if (clipboardText && files.length && options.stagePaste !== false) {
       pendingCompositePaste = {
         files,
@@ -7226,14 +7249,6 @@ function copyFileToClipboard(filePaths, action = 'copy', text = '', options = {}
     } else if (!clipboardText && options.stagePaste !== false) {
       pendingCompositePaste = null;
     }
-    const richImageComposite = !!clipboardText
-      && files.length === 1
-      && isImageFile(files[0])
-      && (() => {
-        try { return fs.statSync(files[0]).size <= 4 * 1024 * 1024; } catch { return false; }
-      })();
-    const textHash = clipboardText ? crypto.createHash('sha256').update(clipboardText).digest('hex') : '';
-    const clipboardDigest = `file:${effect}:${richImageComposite ? 'rich-image:' : ''}${files.join('|')}${textHash ? `:text:${textHash}` : ''}`;
     const encodedFiles = files.map((filePath) => Buffer.from(filePath, 'utf8').toString('base64'));
     const encodedText = clipboardText ? Buffer.from(clipboardText, 'utf8').toString('base64') : '';
     rememberSelfClipboardDigest(clipboardDigest, 1200);
