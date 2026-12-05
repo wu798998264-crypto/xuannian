@@ -107,11 +107,18 @@ async function runElectron(mode, archive, profile) {
   const verifyMacFavoritePasteboard = process.platform === 'darwin' ? require('./favorites-mac-pasteboard') : null;
   const childProcesses = require('node:child_process');
   const nativeExecFile = childProcesses.execFile;
+  let macWriteRequest;
   require('./isolate-media-probe')(profile);
   if (verifyMacFavoritePasteboard && process.env.GITHUB_ACTIONS === 'true') {
     const isolatedExecFile = childProcesses.execFile;
     childProcesses.execFile = (binary, ...args) => binary === '/usr/bin/osascript'
       ? nativeExecFile(binary, ...args) : isolatedExecFile(binary, ...args);
+    const macClipboard = require('../src/mac-file-clipboard');
+    const nativeWrite = macClipboard.writeMacFilesToClipboard;
+    macClipboard.writeMacFilesToClipboard = (files, text) => {
+      macWriteRequest = { files, text };
+      return nativeWrite(files, text);
+    };
   }
   let copiedText;
   clipboard.writeText = value => { copiedText = value; };
@@ -257,6 +264,11 @@ async function runElectron(mode, archive, profile) {
   if (verifyMacFavoritePasteboard && process.env.GITHUB_ACTIONS === 'true') {
     trace('Clicking imported attachment card');
     const expected = await verifyMacFavoritePasteboard({ evaluate, incoming, trace });
+    assert(macWriteRequest, 'the favorite card must reach the native clipboard writer');
+    assert.deepEqual(macWriteRequest.files, expected.paths.map(file => fs.realpathSync.native(file)),
+      'the renderer and IPC must pass all imported paths to the native writer');
+    assert.equal(macWriteRequest.text, expected.text);
+    console.log(`The native writer received all ${macWriteRequest.files.length} paths from the imported favorite`);
     fs.writeFileSync(path.join(profile, mode + '.pasteboard.json'), JSON.stringify(expected));
     trace('Finished attachment click, handed expected values to independent native reader');
   }
