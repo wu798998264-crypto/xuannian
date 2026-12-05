@@ -36,7 +36,11 @@ function runDriver(mode, archive) {
   delete env.ELECTRON_RUN_AS_NODE;
   try {
     for (const operation of mode === 'import' ? ['import', 'verify'] : ['export']) {
-      const child = spawnSync(require('electron'), [__filename, operation, archive, profile], {
+      const nativeBoard = process.platform === 'darwin' && process.env.GITHUB_ACTIONS === 'true' && mode === 'import'
+        ? require('./favorites-mac-pasteboard') : null;
+      const previousCount = nativeBoard?.readNativeCount();
+      const electron = require('electron');
+      const child = spawnSync(electron, [__filename, operation, archive, profile], {
         env, encoding: 'utf8', timeout: 150000, windowsHide: true,
       });
       if (child.stdout) process.stdout.write(child.stdout);
@@ -47,12 +51,28 @@ function runDriver(mode, archive) {
         const diagnostic = path.join(profile, operation + '.log');
         if (fs.existsSync(diagnostic)) process.stderr.write(fs.readFileSync(diagnostic, 'utf8'));
       }
+      if (!completed && child.signal === 'SIGTRAP' && nativeBoard) {
+        // Preserve the clean profile needed to replay an import, or the actual
+        // persisted receiver profile for a failure while reopening.
+        const replay = operation === 'verify' ? profile : fs.mkdtempSync(path.join(root, 'LLDB #50%-'));
+        const result = spawnSync('/usr/bin/lldb', ['--batch', '-o', 'settings set target.disable-aslr false',
+          '-o', 'run', '-k', 'thread backtrace all -c 16', '--', electron, __filename, operation, archive, replay], {
+          env, encoding: 'utf8', timeout: 150000, maxBuffer: 4 * 1024 * 1024,
+        });
+        process.stderr.write(`LLDB replay: ${result.error || result.status}\n${result.stdout || ''}${result.stderr || ''}`);
+        const replayLog = path.join(replay, operation + '.log');
+        if (fs.existsSync(replayLog)) process.stderr.write(fs.readFileSync(replayLog, 'utf8'));
+      }
       if (child.error) throw child.error;
       assert(completed, `Electron ${operation} ended before all assertions and normal shutdown (${child.signal || child.status})`);
       // Accept a macOS shutdown SIGTRAP only after a fresh, operation-specific
       // marker proves all assertions completed and the production quit flush ran.
       const macShutdownTrap = process.platform === 'darwin' && child.signal === 'SIGTRAP';
       assert(child.status === 0 || macShutdownTrap, `Electron ${operation} failed (${child.signal || child.status})`);
+      if (nativeBoard) {
+        const expected = JSON.parse(fs.readFileSync(path.join(profile, operation + '.pasteboard.json'), 'utf8'));
+        nativeBoard.verifyNativeContents(previousCount, expected);
+      }
       console.log(`${process.platform} ${operation}: confirmed completion marker after production shutdown`);
     }
     const sha = crypto.createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
@@ -74,7 +94,7 @@ async function waitFor(read, label) {
 
 async function runElectron(mode, archive, profile) {
   const { app, clipboard, dialog, shell, webContents } = require('electron');
-  const trace = message => fs.appendFileSync(path.join(profile, mode + '.log'), message + '\n');
+  const trace = message => fs.appendFileSync(path.join(profile, mode + '.log'), `${new Date().toISOString()} ${message}\n`);
   trace(`Starting ${mode} using Electron ${process.versions.electron}`);
   const fail = error => {
     if (closingTestInstance) return;
@@ -231,8 +251,10 @@ async function runElectron(mode, archive, profile) {
   await waitFor(() => copiedText === plainPrompt, 'copying the imported prompt card into the isolated clipboard');
   trace('Copied the imported text card');
   if (verifyMacFavoritePasteboard && process.env.GITHUB_ACTIONS === 'true') {
-    await verifyMacFavoritePasteboard({ evaluate, incoming });
-    trace('Verified imported attachment paths on the native Mac pasteboard');
+    trace('Clicking imported attachment card');
+    const expected = await verifyMacFavoritePasteboard({ evaluate, incoming, trace });
+    fs.writeFileSync(path.join(profile, mode + '.pasteboard.json'), JSON.stringify(expected));
+    trace('Finished attachment click, handed expected values to independent native reader');
   }
   console.log(`${process.platform} Electron ${process.versions.electron} ${mode}: duplicate import, ID collisions, copied prompt, decoded PNG ${preview.width}x${preview.height}, same-name binaries and nested folder verified`);
 }

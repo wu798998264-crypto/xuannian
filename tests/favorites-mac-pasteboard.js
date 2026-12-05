@@ -33,27 +33,38 @@ function readNativeBoard(mode) {
   }));
 }
 
-async function verifyMacFavoritePasteboard({ evaluate, incoming }) {
-  const previous = readNativeBoard('count');
+async function verifyMacFavoritePasteboard({ evaluate, incoming, trace = console.log }) {
+  trace('Clicking imported attachment card');
   await evaluate(`(() => {
     const card = document.querySelector('[data-note-card="' + CSS.escape(${JSON.stringify(incoming.id)}) + '"]');
     if (!card) throw Error('Cannot find the imported attachment card');
     document.querySelector('#toast').textContent = '';
     card.click();
   })()`);
+  trace('Clicked imported attachment card, waiting for copy feedback');
   const deadline = Date.now() + 20000;
-  while (!await evaluate("Boolean(document.querySelector('#toast').textContent)")) {
+  let feedback;
+  while (!(feedback = await evaluate("document.querySelector('#toast').textContent"))) {
     if (Date.now() >= deadline) throw Error('No feedback after clicking the imported attachment card');
     await new Promise(resolve => setTimeout(resolve, 100));
   }
+  assert.match(feedback, /附件已(复制|粘贴)|已复制文件夹/, 'the UI must report copying the attachments');
+  trace('Confirmed attachment copy feedback from the renderer');
+  return { paths: incoming.attachments.map(item => item.path), text: incoming.content };
+}
+
+// These functions belong to the Node driver. An AppKit subprocess launched
+// by Electron can affect the lifetime of its UI on hosted macOS runners.
+function verifyNativeContents(previous, expected) {
   const actual = readNativeBoard('contents');
   assert(actual.count > previous, 'clicking the imported card must change the native pasteboard');
-  assert.equal(actual.text, incoming.content, 'pasted text must preserve the imported multiline prompt');
+  assert.equal(actual.text, expected.text, 'pasted text must preserve the imported multiline prompt');
   const canonical = file => fs.realpathSync.native(file).normalize('NFC');
-  const expected = incoming.attachments.map(item => canonical(item.path));
-  assert.deepEqual(actual.urls.map(url => canonical(fileURLToPath(url))), expected,
+  assert.deepEqual(actual.urls.map(url => canonical(fileURLToPath(url))), expected.paths.map(canonical),
     'native file URLs must reference every verified receiver-side attachment, in order');
-  console.log(`Verified macOS pasteboard text and all ${expected.length} imported file URLs after clicking the favorite card`);
+  console.log(`Verified macOS pasteboard text and all ${expected.paths.length} imported file URLs after clicking the favorite card`);
 }
 
 module.exports = verifyMacFavoritePasteboard;
+module.exports.readNativeCount = () => readNativeBoard('count');
+module.exports.verifyNativeContents = verifyNativeContents;
