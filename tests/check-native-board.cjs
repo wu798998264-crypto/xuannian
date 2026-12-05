@@ -4,7 +4,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { writeMacFilesToClipboard } = require('../src/mac-file-clipboard');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-file-'));
-const files = ['first.png', 'second.bin', 'third.bin', 'nested'].map(p => path.join(dir, p));
+const files = ['收藏 #50% 图片 🎵.png', '同名#% & \'1.bin', '同名#% & \'2.bin', '参考 #50% 🎵'].map(p => path.join(dir, p));
 for (const f of files.slice(0, 3)) fs.writeFileSync(f, 'test');
 fs.mkdirSync(files[3]);
 const text = '中文🎵 mixed text';
@@ -60,7 +60,7 @@ function run(argv) {
 }
 `;
 (async () => {
- for(const mode of ['release','items','itemsForce','urls','urlsAndText','urlsSetText','urlsLegacy','swift']) {
+ for(const mode of ['release','release','release','itemsForce','urlsSetText','swift']) {
    console.log('MODE',mode);
    if(mode==='release') console.log(await writeMacFilesToClipboard(files,text));
    else if(mode==='swift') execFileSync(reader, ['swift',...files], {stdio:'inherit'});
