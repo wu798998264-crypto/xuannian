@@ -5,7 +5,7 @@ const { app, clipboard, globalShortcut, nativeImage } = require('electron');
 
 // Call before loading the production main process, which captures child-process methods
 // and otherwise reads and writes the installed StoragePath and enables Windows autostart.
-module.exports = function isolateMediaProbe(root) {
+module.exports = function isolateMediaProbe(root, bundle = path.resolve(__dirname, '..')) {
   app.setPath('appData', root);
   for (const [key, folder] of Object.entries({
     userData: '玄念', sessionData: 'session', downloads: 'Downloads', documents: 'Documents',
@@ -30,5 +30,5 @@ module.exports = function isolateMediaProbe(root) {
       if (typeof callback === 'function') setImmediate(callback, error);
     };
   }
-  require('../src/file-search').FileSearchService.prototype.prewarm = async () => {};
+  require(path.join(bundle, 'src/file-search')).FileSearchService.prototype.prewarm = async () => {};
 };

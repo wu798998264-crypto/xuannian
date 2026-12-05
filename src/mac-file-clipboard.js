@@ -20,6 +20,19 @@ function run() {
   const pasteboard = $.NSPasteboard.generalPasteboard;
   pasteboard.clearContents;
   if (!pasteboard.writeObjects(items)) throw new Error('Could not write files to the pasteboard');
+
+  // Materialize every representation before this short-lived writer exits.
+  const written = pasteboard.pasteboardItems;
+  if (written.count !== payload.files.length) throw new Error('Incomplete pasteboard item list');
+  for (let i = 0; i < payload.files.length; i++) {
+    const item = written.objectAtIndex(i);
+    const url = item.stringForType($.NSPasteboardTypeFileURL);
+    const expectedURL = $.NSURL.fileURLWithPath($(payload.files[i])).absoluteString;
+    if (!url.isEqualToString(expectedURL)) throw new Error('Incomplete pasteboard file URL');
+    if (i === 0 && payload.text && !item.stringForType($.NSPasteboardTypeString).isEqualToString($(payload.text))) {
+      throw new Error('Incomplete pasteboard text');
+    }
+  }
 }
 `;
 

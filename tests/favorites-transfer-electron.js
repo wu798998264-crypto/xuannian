@@ -91,6 +91,8 @@ async function waitFor(read, label) {
 
 async function runElectron(mode, archive, profile) {
   const { app, clipboard, dialog, shell, webContents } = require('electron');
+  const bundle = process.env.XUANNIAN_TEST_BUNDLE || path.resolve(__dirname, '..');
+  app.setAppPath(bundle);
   const trace = message => fs.appendFileSync(path.join(profile, mode + '.log'), `${new Date().toISOString()} ${message}\n`);
   trace(`Starting ${mode} using Electron ${process.versions.electron}`);
   const fail = error => {
@@ -103,17 +105,17 @@ async function runElectron(mode, archive, profile) {
   process.on('unhandledRejection', fail);
   // The archive module captures the real system ZIP/tar tool. Isolate every other native
   // subprocess before production startup (registry, auto-start, clipboard and hotkeys).
-  require('../src/favorites-archive');
+  require(path.join(bundle, 'src/favorites-archive'));
   const verifyMacFavoritePasteboard = process.platform === 'darwin' ? require('./favorites-mac-pasteboard') : null;
   const childProcesses = require('node:child_process');
   const nativeExecFile = childProcesses.execFile;
   let macWriteRequest;
-  require('./isolate-media-probe')(profile);
+  require('./isolate-media-probe')(profile, bundle);
   if (verifyMacFavoritePasteboard && process.env.GITHUB_ACTIONS === 'true') {
     const isolatedExecFile = childProcesses.execFile;
     childProcesses.execFile = (binary, ...args) => binary === '/usr/bin/osascript'
       ? nativeExecFile(binary, ...args) : isolatedExecFile(binary, ...args);
-    const macClipboard = require('../src/mac-file-clipboard');
+    const macClipboard = require(path.join(bundle, 'src/mac-file-clipboard'));
     const nativeWrite = macClipboard.writeMacFilesToClipboard;
     macClipboard.writeMacFilesToClipboard = (files, text) => {
       macWriteRequest = { files, text };
@@ -142,7 +144,7 @@ async function runElectron(mode, archive, profile) {
   dialog.showSaveDialog = async () => ({ canceled: false, filePath: archive });
   dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [archive] });
   shell.showItemInFolder = selected => assert.equal(path.resolve(selected), archive);
-  require('../src/main');
+  require(path.join(bundle, 'src/main'));
   trace('Loaded production main process');
   await app.whenReady();
   trace('Electron ready');
