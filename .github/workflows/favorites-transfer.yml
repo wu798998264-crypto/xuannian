@@ -45,7 +45,7 @@ jobs:
       fail-fast: false
       matrix:
         origin: [windows-latest, macos-15]
-        runner: [windows-latest, macos-15]
+        runner: [windows-latest, macos-15, macos-15-intel]
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -59,3 +59,8 @@ jobs:
           name: export-${{ matrix.origin }}
           path: exchange
       - run: node tests/favorites-transfer-electron.js import exchange/favorites.zip
+      - name: Show native crash diagnostics
+        if: failure() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -name 'Electron*.ips' -mmin -15 -exec head -c 16000 {} \; || true

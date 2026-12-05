@@ -41,15 +41,19 @@ function runDriver(mode, archive) {
       });
       if (child.stdout) process.stdout.write(child.stdout);
       if (child.stderr) process.stderr.write(child.stderr);
-      if (child.error || child.status !== 0) {
-        const diagnostic = path.join(profile, 'transfer-test.log');
+      const marker = path.join(profile, operation + '.completed');
+      const completed = fs.existsSync(marker) && fs.readFileSync(marker, 'utf8') === operation;
+      if (child.error || child.status !== 0 || !completed) {
+        const diagnostic = path.join(profile, operation + '.log');
         if (fs.existsSync(diagnostic)) process.stderr.write(fs.readFileSync(diagnostic, 'utf8'));
       }
       if (child.error) throw child.error;
-      // Electron 42 can emit SIGTRAP after app.exit(0) on the macOS hosted runner.
-      // Assertions run before that shutdown signal and a nonzero app.exit remains a failure.
+      assert(completed, `Electron ${operation} ended before all assertions and normal shutdown (${child.signal || child.status})`);
+      // Accept a macOS shutdown SIGTRAP only after a fresh, operation-specific
+      // marker proves all assertions completed and the production quit flush ran.
       const macShutdownTrap = process.platform === 'darwin' && child.signal === 'SIGTRAP';
       assert(child.status === 0 || macShutdownTrap, `Electron ${operation} failed (${child.signal || child.status})`);
+      console.log(`${process.platform} ${operation}: confirmed completion marker after production shutdown`);
     }
     const sha = crypto.createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
     console.log(`${process.platform} ${process.arch} ${mode} archive SHA256 ${sha}`);
@@ -70,7 +74,7 @@ async function waitFor(read, label) {
 
 async function runElectron(mode, archive, profile) {
   const { app, clipboard, dialog, shell, webContents } = require('electron');
-  const trace = message => fs.appendFileSync(path.join(profile, 'transfer-test.log'), message + '\n');
+  const trace = message => fs.appendFileSync(path.join(profile, mode + '.log'), message + '\n');
   trace(`Starting ${mode} using Electron ${process.versions.electron}`);
   const fail = error => {
     if (closingTestInstance) return;
@@ -83,7 +87,15 @@ async function runElectron(mode, archive, profile) {
   // The archive module captures the real system ZIP/tar tool. Isolate every other native
   // subprocess before production startup (registry, auto-start, clipboard and hotkeys).
   require('../src/favorites-archive');
+  const verifyMacFavoritePasteboard = process.platform === 'darwin' ? require('./favorites-mac-pasteboard') : null;
+  const childProcesses = require('node:child_process');
+  const nativeExecFile = childProcesses.execFile;
   require('./isolate-media-probe')(profile);
+  if (verifyMacFavoritePasteboard && process.env.GITHUB_ACTIONS === 'true') {
+    const isolatedExecFile = childProcesses.execFile;
+    childProcesses.execFile = (binary, ...args) => binary === '/usr/bin/osascript'
+      ? nativeExecFile(binary, ...args) : isolatedExecFile(binary, ...args);
+  }
   let copiedText;
   clipboard.writeText = value => { copiedText = value; };
   if (process.platform === 'win32') {
@@ -115,8 +127,11 @@ async function runElectron(mode, archive, profile) {
   const evaluate = script => page.executeJavaScript(script);
   trace('Production renderer ready');
   await evaluate("localStorage.setItem('xuannian.onboarding.first-run.v1', 'seen')");
-  await waitFor(() => evaluate(`document.querySelector('[data-view="notes"]').click();
-    Boolean(document.querySelector('[data-project-id]'));`), 'initial favorites view');
+  // init() populates the native data and the toolbar icon before binding navigation.
+  await waitFor(() => evaluate("Boolean(document.querySelector('.shot-icon svg'))"), 'initialized production interface');
+  await evaluate("document.querySelector('[data-view=\"notes\"]').click()");
+  await waitFor(() => evaluate("Boolean(document.querySelector('#notesView.active [data-project-id]'))"), 'initial favorites view');
+  trace('Opened initialized favorites interface');
 
   if (mode !== 'verify') {
     const source = mode === 'export';
@@ -146,6 +161,7 @@ async function runElectron(mode, archive, profile) {
     }
     await evaluate(`document.querySelector('[data-view="settings"]').click()`);
     for (let attempt = 0; attempt < (source ? 1 : 2); attempt++) {
+      trace(`Beginning ${mode} attempt ${attempt + 1}`);
       await evaluate(`document.querySelector('#toast').textContent = '';
         document.querySelector('#${source ? 'export' : 'import'}UserData').click();`);
       if (!source) {
@@ -159,6 +175,7 @@ async function runElectron(mode, archive, profile) {
         if (feedback.error) throw Error(feedback.error);
         return feedback.toast?.includes(expected);
       }, `application ${mode} result`);
+      trace(`Completed ${mode} attempt ${attempt + 1}`);
     }
     if (source) {
       assert.equal(fs.readFileSync(archive).subarray(0, 4).toString('hex'), '504b0304', 'must emit standard ZIP data');
@@ -166,6 +183,7 @@ async function runElectron(mode, archive, profile) {
     }
   }
 
+  trace('Reading saved notes and projects');
   const notes = await evaluate('nativeAPI.getNotes()');
   const projects = await evaluate('nativeAPI.getNoteProjects()');
   const incoming = notes.find(note => note.content === sourceContent);
@@ -178,6 +196,7 @@ async function runElectron(mode, archive, profile) {
   assert(incoming && existing, 'both imported and existing favorites must survive');
   assert.equal(projects.find(p => p.id === incoming.projectId)?.name, projectName);
   assert.equal(projects.find(p => p.id === existing.projectId)?.name, '接收机原有分类');
+  trace('Recovered existing and imported projects and notes');
   const expectedAttachments = [[imageName, imageBytes], [fileName, binaryBytes], [fileName, otherBytes], [folderName, binaryBytes]];
   assert.equal(incoming.attachments.length, expectedAttachments.length);
   for (const [index, [name, bytes]] of expectedAttachments.entries()) {
@@ -189,8 +208,13 @@ async function runElectron(mode, archive, profile) {
     const target = name === folderName ? path.join(attachment.path, nestedName) : attachment.path;
     assert.deepEqual(fs.readFileSync(target), bytes, `received bytes for ${name}`);
   }
-  await evaluate(`document.querySelector('[data-view="notes"]').click();
-    document.querySelector('[data-project-id="' + CSS.escape(${JSON.stringify(incoming.projectId)}) + '"]').click();`);
+  trace('Verified receiver-local attachment bytes');
+  await evaluate("document.querySelector('[data-view=\"notes\"]').click()");
+  const projectSelector = `'[data-project-id="' + CSS.escape(${JSON.stringify(incoming.projectId)}) + '"]'`;
+  await waitFor(() => evaluate(`Boolean(document.querySelector(${projectSelector}))`), 'imported project in the favorites sidebar');
+  await evaluate(`document.querySelector(${projectSelector}).click()`);
+  await waitFor(() => evaluate(`Boolean(document.querySelector('[data-note-card="' + CSS.escape(${JSON.stringify(incoming.id)}) + '"]'))`), 'imported card in the selected project');
+  trace('Opened the imported favorite card');
   const preview = await evaluate(`(async () => {
     const card = document.querySelector('[data-note-card="' + CSS.escape(${JSON.stringify(incoming.id)}) + '"]');
     const image = card?.querySelector('img.previewable-image');
@@ -202,8 +226,14 @@ async function runElectron(mode, archive, profile) {
   assert.equal(preview.content, sourceContent);
   assert.equal(preview.width, imageBytes.readUInt32BE(16));
   assert.equal(preview.height, imageBytes.readUInt32BE(20));
+  trace('Decoded the imported PNG');
   await evaluate(`document.querySelector('[data-note-card="' + CSS.escape(${JSON.stringify(textOnly.id)}) + '"]').click()`);
   await waitFor(() => copiedText === plainPrompt, 'copying the imported prompt card into the isolated clipboard');
+  trace('Copied the imported text card');
+  if (verifyMacFavoritePasteboard && process.env.GITHUB_ACTIONS === 'true') {
+    await verifyMacFavoritePasteboard({ evaluate, incoming });
+    trace('Verified imported attachment paths on the native Mac pasteboard');
+  }
   console.log(`${process.platform} Electron ${process.versions.electron} ${mode}: duplicate import, ID collisions, copied prompt, decoded PNG ${preview.width}x${preview.height}, same-name binaries and nested folder verified`);
 }
 
@@ -211,11 +241,18 @@ const [mode, inputPath, profile] = process.argv.slice(2);
 if (process.versions.electron) {
   const { app } = require('electron');
   runElectron(mode, path.resolve(inputPath), profile).then(() => {
-    // app.exit tears down all WebContents, including unused warm-up windows that
-    // may still be loading. Results above are final before this point.
+    fs.appendFileSync(path.join(profile, mode + '.log'), 'All assertions passed, requesting normal quit\n');
+    app.once('will-quit', () => {
+      fs.writeFileSync(path.join(profile, mode + '.completed'), mode, { flag: 'wx' });
+      closingTestInstance = true;
+    });
+    app.quit();
+  }).catch(error => {
+    fs.appendFileSync(path.join(profile, mode + '.log'), String(error?.stack || error) + '\n');
     closingTestInstance = true;
-    app.exit(0);
-  }).catch(error => { closingTestInstance = true; console.error(error); app.exit(1); });
+    console.error(error);
+    app.exit(1);
+  });
 } else {
   runDriver(mode, path.resolve(inputPath));
 }
