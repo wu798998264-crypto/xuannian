@@ -1,9 +1,10 @@
-name: Check native pasteboard writes
+name: Verify released favorites archives on the fixed Mac app
 on:
   push:
     branches: [codex/mac-pasteboard-diagnostics-20261206]
 permissions:
   contents: read
+  actions: read
 jobs:
   compare:
     strategy:
@@ -13,7 +14,22 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 2d658e03d17ce55d445e6678b7251e85b28a90a3
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node scripts/build-mac-clipboard.cjs
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47547597384
+          pattern: export-*
+          path: released
       - run: |
-          mkdir -p build/mac-native
-          /usr/bin/clang -fobjc-arc -framework Foundation -framework AppKit src/native/mac-file-clipboard.m -o build/mac-native/xuannian-file-clipboard
-      - run: node tests/check-native-board.cjs
+          set -eu
+          for origin in windows-latest macos-15; do
+            node tests/favorites-transfer-electron.js import "released/export-$origin/favorites.zip"
+          done
