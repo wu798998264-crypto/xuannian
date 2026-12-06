@@ -15,5 +15,5 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           mkdir -p build/mac-native
-          /usr/bin/clang -fobjc-arc -framework Foundation -framework ApplicationServices src/native/mac-file-clipboard.m -o build/mac-native/xuannian-file-clipboard
+          /usr/bin/clang -fobjc-arc -framework Foundation -framework AppKit src/native/mac-file-clipboard.m -o build/mac-native/xuannian-file-clipboard
       - run: node tests/check-native-board.cjs

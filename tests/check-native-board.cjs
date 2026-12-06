@@ -39,6 +39,8 @@ if mode != "read" {
     }
 }
 let items = board.pasteboardItems ?? []
+let itemURLs = items.compactMap { $0.string(forType: .fileURL) }.compactMap { URL(string: $0)?.path }
+print("itemPaths", String(decoding: try JSONSerialization.data(withJSONObject: itemURLs), as: UTF8.self))
 print("read files", items.compactMap { $0.string(forType: .fileURL) }, "types", items.map(\\.types), "text", board.string(forType: .string) ?? "nil")
 let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
 print("url objects", String(decoding: try JSONSerialization.data(withJSONObject: urls.map(\\.path)), as: UTF8.self))
@@ -76,14 +78,18 @@ function run(argv) {
 }
 `;
 (async () => {
- for(const mode of ['swift','legacy','both','legacyAfter','observer']) {
+ for(const mode of ['release']) {
   let passed=0;
   for(let iteration=0;iteration<20;iteration++){
-   execFileSync(reader, [mode,...files]);
+   const selected = iteration % 2 ? files.slice().reverse() : files;
+   if(!await writeMacFilesToClipboard(selected,text)) throw Error('File write failed');
    const result=execFileSync(reader, ['read'], {encoding:'utf8'});
    const received=result.split('\n').find(line=>line.startsWith('url objects '));
-   if(received && JSON.parse(received.slice('url objects '.length)).length === files.length && result.includes(text)) passed++;
-   else if(iteration===0) console.log(mode, result);
+   const itemPaths=JSON.parse(result.split('\n').find(line=>line.startsWith('itemPaths ')).slice('itemPaths '.length));
+   const norm=a=>a.map(x=>fs.realpathSync(x));
+   const actual=received && JSON.parse(received.slice('url objects '.length));
+   if(actual && JSON.stringify(norm(actual))===JSON.stringify(norm(selected)) && JSON.stringify(norm(itemPaths))===JSON.stringify(norm(selected)) && result.includes(text)) passed++;
+   else throw Error(result);
   }
   console.log('PASS RATE', mode, passed, 'of 20');
  }
