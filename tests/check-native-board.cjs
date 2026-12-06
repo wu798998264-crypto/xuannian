@@ -60,11 +60,15 @@ function run(argv) {
 }
 `;
 (async () => {
- for(const mode of ['release','release','release','itemsForce','urlsSetText','swift']) {
+ for(const mode of Array(30).fill('release')) {
    console.log('MODE',mode);
-   if(mode==='release') console.log(await writeMacFilesToClipboard(files,text));
+   if(mode==='release' && !await writeMacFilesToClipboard(files,text)) throw Error('Could not write clipboard');
+   if(mode==='release') console.log('Native writer exited');
    else if(mode==='swift') execFileSync(reader, ['swift',...files], {stdio:'inherit'});
    else console.log(execFileSync('/usr/bin/osascript',['-l','JavaScript','-e',js,mode,text,...files],{encoding:'utf8'}));
-   execFileSync(reader, ['read'], {stdio:'inherit'});
+   const result=execFileSync(reader, ['read'], {encoding:'utf8'});
+   const received=result.split('\n').find(line=>line.startsWith('url objects '));
+   if(!received || JSON.parse(received.slice('url objects '.length)).length !== files.length || !result.includes(text)) throw Error(result);
+   console.log('Checked text and all file URLs');
  }
 })().catch(err=>{console.error(err);process.exitCode=1});
