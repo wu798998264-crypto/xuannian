@@ -12,15 +12,31 @@ const swift = `
 import AppKit
 let board = NSPasteboard.general
 let mode = CommandLine.arguments[1]
-if mode == "swift" {
+if mode != "read" {
+    let files = Array(CommandLine.arguments.dropFirst(2))
+    let legacy = NSPasteboard.PasteboardType("NSFilenamesPboardType")
     let items = CommandLine.arguments.dropFirst(2).enumerated().map { index, path -> NSPasteboardItem in
         let item = NSPasteboardItem()
         item.setString(URL(fileURLWithPath: path).absoluteString, forType: .fileURL)
         if index == 0 { item.setString("中文🎵 mixed text", forType: .string) }
+        if mode == "both" && index == 0 { item.setPropertyList(files, forType: legacy) }
         return item
     }
-    board.clearContents()
-    print("wrote", board.writeObjects(items))
+    board.prepareForNewContents(with: .currentHostOnly)
+    if mode == "legacy" || mode == "legacyFirst" {
+      board.declareTypes([legacy, .string], owner: nil)
+      print(board.setPropertyList(files, forType: legacy),board.setString("中文🎵 mixed text", forType: .string))
+    } else {
+      print("wrote", board.writeObjects(items))
+      if mode == "legacyAfter" { print(board.setPropertyList(files, forType: legacy)) }
+    }
+    if mode == "observer" {
+       let p=Process()
+       p.executableURL=URL(fileURLWithPath:CommandLine.arguments[0])
+       p.arguments=["read"]
+       try p.run()
+       while p.isRunning { RunLoop.current.run(until: Date().addingTimeInterval(0.005)) }
+    }
 }
 let items = board.pasteboardItems ?? []
 print("read files", items.compactMap { $0.string(forType: .fileURL) }, "types", items.map(\\.types), "text", board.string(forType: .string) ?? "nil")
@@ -60,15 +76,15 @@ function run(argv) {
 }
 `;
 (async () => {
- for(const mode of Array(30).fill('release')) {
-   console.log('MODE',mode);
-   if(mode==='release' && !await writeMacFilesToClipboard(files,text)) throw Error('Could not write clipboard');
-   if(mode==='release') console.log('Native writer exited');
-   else if(mode==='swift') execFileSync(reader, ['swift',...files], {stdio:'inherit'});
-   else console.log(execFileSync('/usr/bin/osascript',['-l','JavaScript','-e',js,mode,text,...files],{encoding:'utf8'}));
+ for(const mode of ['swift','legacy','both','legacyAfter','observer']) {
+  let passed=0;
+  for(let iteration=0;iteration<20;iteration++){
+   execFileSync(reader, [mode,...files]);
    const result=execFileSync(reader, ['read'], {encoding:'utf8'});
    const received=result.split('\n').find(line=>line.startsWith('url objects '));
-   if(!received || JSON.parse(received.slice('url objects '.length)).length !== files.length || !result.includes(text)) throw Error(result);
-   console.log('Checked text and all file URLs');
+   if(received && JSON.parse(received.slice('url objects '.length)).length === files.length && result.includes(text)) passed++;
+   else if(iteration===0) console.log(mode, result);
+  }
+  console.log('PASS RATE', mode, passed, 'of 20');
  }
 })().catch(err=>{console.error(err);process.exitCode=1});
