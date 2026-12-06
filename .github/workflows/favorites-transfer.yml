@@ -25,6 +25,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - if: runner.os == 'macOS'
+        run: node scripts/build-mac-clipboard.cjs
       - run: node tests/favorites-backup.js
       - run: node tests/favorites-archive.js
       - run: node tests/favorites-zip-encoding.js
@@ -54,6 +56,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - if: runner.os == 'macOS'
+        run: node scripts/build-mac-clipboard.cjs
       - uses: actions/download-artifact@v4
         with:
           name: export-${{ matrix.origin }}

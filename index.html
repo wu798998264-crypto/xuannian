@@ -6898,6 +6898,10 @@ async function copyNoteById(id){
       await warnMixedFileCopy(filePaths);
       return;
     }
+    if(window.nativeAPI.platform==='darwin' && (filePaths.length>1 || noteText)){
+      toast('收藏附件复制失败，请重试');
+      return;
+    }
   }
   const imageSrc=noteImageSourceForCopy(note);
   if(imageSrc && window.nativeAPI?.copyImage){

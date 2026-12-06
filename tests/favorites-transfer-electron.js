@@ -112,8 +112,12 @@ async function runElectron(mode, archive, profile) {
   let macWriteRequest;
   require('./isolate-media-probe')(profile, bundle);
   if (verifyMacFavoritePasteboard && process.env.GITHUB_ACTIONS === 'true') {
+    const nativeClipboard = process.env.XUANNIAN_TEST_BUNDLE
+      ? path.join(path.dirname(bundle), 'native/xuannian-file-clipboard')
+      : path.join(bundle, 'build/mac-native/xuannian-file-clipboard');
+    fs.accessSync(nativeClipboard, fs.constants.X_OK);
     const isolatedExecFile = childProcesses.execFile;
-    childProcesses.execFile = (binary, ...args) => binary === '/usr/bin/osascript'
+    childProcesses.execFile = (binary, ...args) => binary === nativeClipboard
       ? nativeExecFile(binary, ...args) : isolatedExecFile(binary, ...args);
     const macClipboard = require(path.join(bundle, 'src/mac-file-clipboard'));
     const nativeWrite = macClipboard.writeMacFilesToClipboard;

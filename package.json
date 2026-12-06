@@ -4,6 +4,7 @@
   "description": "玄念本地剪切板、收藏、置顶便签与全盘查找工具",
   "main": "src/main.js",
   "scripts": {
+    "prestart": "node scripts/build-mac-clipboard.cjs",
     "start": "electron .",
     "test:performance": "node tests/favorites-backup.js && node tests/performance-smoke.js && node tests/persistence-stress.js && node tests/file-search.js && node tests/media-library.js && node tests/media-app-launcher.js && node tests/media-portal-automation.js && node tests/music-lyrics.js && node tests/music-search-sync.js && node tests/music-operation.js",
     "test:runtime": "electron tests/electron-runtime-probe.js && electron tests/media-portal-automation-probe.js && electron tests/media-cover-electron.js",
@@ -35,6 +36,7 @@
       "screenshot-select.html",
       "src/**/*",
       "!src/native/*.cs",
+      "!src/native/*.m",
       "!src/native/*.exe",
       "!src/xuannian-logo.png",
       "package.json",

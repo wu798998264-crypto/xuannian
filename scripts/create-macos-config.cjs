@@ -3,11 +3,15 @@ const path = require('node:path');
 
 if (process.platform !== 'darwin') throw Error('Build the Mac configuration on its native runner.');
 const root = path.resolve(__dirname, '..');
+require('./build-mac-clipboard.cjs')();
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const build = structuredClone(pkg.build);
 for (const key of ['win', 'nsis', 'portable', 'asarUnpack', 'afterPack']) delete build[key];
 build.directories = { output: 'dist-mac' };
-build.extraResources = [{ from: 'build/media-resources', to: '.', filter: ['**/*'] }];
+build.extraResources = [
+  { from: 'build/media-resources', to: '.', filter: ['**/*'] },
+  { from: 'build/mac-native/xuannian-file-clipboard', to: 'native/xuannian-file-clipboard' },
+];
 build.afterSign = path.join(root, 'scripts', 'macos-after-sign.cjs');
 build.mac = {
   icon: 'build/mac/icon.icns',
