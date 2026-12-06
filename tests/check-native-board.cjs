@@ -41,7 +41,7 @@ if mode != "read" {
 let items = board.pasteboardItems ?? []
 print("read files", items.compactMap { $0.string(forType: .fileURL) }, "types", items.map(\\.types), "text", board.string(forType: .string) ?? "nil")
 let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-print("url objects", urls.map(\\.path))
+print("url objects", String(decoding: try JSONSerialization.data(withJSONObject: urls.map(\\.path)), as: UTF8.self))
 `;
 const swiftFile=path.join(dir, 'Pasteboard.swift');
 fs.writeFileSync(swiftFile, swift);
