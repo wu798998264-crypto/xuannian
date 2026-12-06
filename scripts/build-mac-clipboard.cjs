@@ -13,7 +13,7 @@ function buildMacClipboard() {
   try {
     const binary = path.join(temp, path.basename(output));
     execFileSync('/usr/bin/xcrun', ['clang', '-fobjc-arc', '-O2', '-arch', arch, '-mmacosx-version-min=12.0',
-      '-framework', 'Foundation', '-framework', 'ApplicationServices', source, '-o', binary], { stdio: 'inherit' });
+      '-framework', 'Foundation', '-framework', 'AppKit', source, '-o', binary], { stdio: 'inherit' });
     execFileSync('/usr/bin/lipo', [binary, '-verify_arch', arch], { stdio: 'inherit' });
     execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', binary], { stdio: 'inherit' });
     fs.renameSync(binary, output);
