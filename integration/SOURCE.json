@@ -60,6 +60,7 @@
   ],
   "containsUserData": false,
   "integrationChanges": [
-    "Platform-specific Java executable name for Windows and macOS (XuanNian 9.2.0)."
+    "Platform-specific Java executable name for Windows and macOS (XuanNian 9.2.0).",
+    "Bounded preview samples, on-demand transfers, connection retries and progress for download and merge stages (XuanNian 9.3.6)."
   ]
 }

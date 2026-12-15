@@ -2,24 +2,29 @@
 {
  const input=document.querySelector('#mediaVideoInput'),panel=document.createElement('section');
  panel.className='yunx-panel media-direct-shell';panel.dataset.mediaLauncher='video';
- panel.innerHTML='<div class="yunx-code" hidden><label>提取码 <input type="password" autocomplete="off" maxlength="32" placeholder="无提取码可留空"></label><button type="button" data-yunx-continue>继续</button></div><div class="yunx-status"><span data-yunx-status role="status">粘贴视频或网盘分享链接，自动解析。</span><button type="button" data-yunx-retry hidden>重试</button><button type="button" data-yunx-stop hidden>停止</button></div><progress aria-label="视频处理进度" hidden></progress><div data-yunx-options></div><div class="yunx-stage"><p data-yunx-empty>解析后自动加载预览，再选择下载或收藏。</p><div class="media-video-frame" data-yunx-preview hidden></div></div><div class="media-video-meta" data-yunx-meta hidden><strong data-yunx-title></strong><div class="media-video-meta-details"><span data-yunx-quality></span><span class="media-video-source-duration" data-yunx-duration hidden></span></div></div><footer class="media-video-actions" data-yunx-actions hidden><div class="yunx-download-choices"><label class="media-video-quality-choice" data-yunx-audio-choice hidden><select data-yunx-output aria-label="下载类型"><option value="video">视频</option><option value="audio">音频</option></select></label><label class="media-video-quality-choice"><span data-yunx-choice-label>下载项目</span><select data-yunx-selection aria-label="下载项目"></select></label></div><button class="ghost-btn" type="button" data-yunx-download>下载</button><button class="black-btn" type="button" data-yunx-favorite>收藏</button></footer>';
+ panel.innerHTML='<div class="yunx-code" hidden><label>提取码 <input type="password" autocomplete="off" maxlength="32" placeholder="无提取码可留空"></label><button type="button" data-yunx-continue>继续</button></div><div class="yunx-status"><span data-yunx-status role="status">粘贴视频或网盘分享链接，自动解析。</span><button type="button" data-yunx-retry hidden>重试</button><button type="button" data-yunx-stop hidden>停止</button></div><progress aria-label="视频处理进度" hidden></progress><div data-yunx-options></div><div class="yunx-stage"><p data-yunx-empty>解析后可预览、下载或收藏。</p><div class="media-video-frame" data-yunx-preview hidden></div></div><div class="media-video-meta" data-yunx-meta hidden><strong data-yunx-title></strong><div class="media-video-meta-details"><span data-yunx-quality></span><span class="media-video-source-duration" data-yunx-duration hidden></span></div></div><footer class="media-video-actions" data-yunx-actions hidden><div class="yunx-download-choices"><label class="media-video-quality-choice" data-yunx-audio-choice hidden><select data-yunx-output aria-label="下载类型"><option value="video">视频</option><option value="audio">音频</option></select></label><label class="media-video-quality-choice"><span data-yunx-choice-label>下载项目</span><select data-yunx-selection aria-label="下载项目"></select></label></div><button class="ghost-btn" type="button" data-yunx-download>下载</button><button class="black-btn" type="button" data-yunx-favorite>收藏</button></footer>';
  input.closest('.media-launch-band')?.after(panel);if(!panel.isConnected)input.parentElement.after(panel);
  const legacy=document.querySelector('[data-media-workspace="video"]');if(legacy)legacy.dataset.yunxReplaced='true';const provider=document.querySelector('#mediaVideoProvider');if(provider)provider.textContent='解析';
  input.placeholder='粘贴视频或网盘分享链接（可包含提取码）';
  const style=document.createElement('style');style.textContent=`[data-yunx-replaced],#mediaVideoManualPortal{display:none!important}.media-panel:has(>.yunx-panel:not([hidden]))>.media-portal-stage{display:none!important}.media-provider-line:has(#mediaVideoProvider){display:none!important}
  .yunx-panel{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;padding:12px}.yunx-panel[hidden],.yunx-panel [hidden]{display:none!important}.yunx-code,.yunx-item,.yunx-status{display:flex;align-items:center;gap:10px;flex:none}.yunx-status{font-size:12px;color:var(--muted,inherit)}.yunx-status>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.yunx-code input{padding:8px;min-width:120px}.yunx-item{margin:6px 0}.yunx-item span{flex:1;overflow-wrap:anywhere}.yunx-panel button:not(.ghost-btn):not(.black-btn){padding:7px 12px;border:1px solid var(--line,#8885);border-radius:6px;cursor:pointer;color:inherit;background:var(--panel,transparent)}.yunx-panel [data-yunx-options]{max-height:35vh;overflow:auto;flex:none}.yunx-panel [data-yunx-options]:empty{display:none}.yunx-stage{display:flex;align-items:stretch;justify-content:center;flex:1;min-height:96px;overflow:hidden}.yunx-stage>p{align-self:center;color:var(--muted,inherit)}.yunx-panel [data-yunx-preview]{width:100%;height:100%;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#111;border-radius:7px;overflow:hidden}.yunx-panel [data-yunx-preview] video,.yunx-panel [data-yunx-preview] img{display:block;width:100%;height:100%;max-height:none;object-fit:contain}.yunx-panel [data-yunx-preview] audio{width:min(700px,95%)}.yunx-panel .media-video-meta{width:100%;color:var(--text);font-size:12px}.yunx-panel .media-video-meta strong{font-size:14px}.yunx-panel .media-video-actions{width:100%;flex:none;flex-wrap:wrap;margin:0;min-height:48px}.yunx-download-choices{margin-right:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap}.yunx-panel .yunx-download-choices .media-video-quality-choice{margin-right:0}.yunx-panel button:disabled{opacity:.55;cursor:default}.yunx-panel .media-video-quality-choice{max-width:360px;white-space:nowrap}.yunx-panel [data-yunx-selection]{min-width:100px;max-width:min(280px,32vw)}@media(max-height:650px){.yunx-panel{gap:4px;padding:6px}.yunx-panel [data-yunx-options]{max-height:24vh}.yunx-panel .media-video-actions{gap:6px}.yunx-panel .media-video-actions button{min-width:70px}}
+ .yunx-panel [data-yunx-preview] button.yunx-play-preview{position:relative;display:grid;place-items:center;width:100%;height:100%;padding:0;border:0;background:#111;color:white;overflow:hidden}
+ .yunx-panel .yunx-play-preview img{position:absolute;inset:0;object-fit:contain;width:100%;height:100%}
+ .yunx-play-preview span{position:relative;display:grid;place-items:center;width:54px;height:54px;border-radius:50%;background:#15191ac4;border:1px solid #ffffff75;box-shadow:0 2px 12px #0004}
+ .yunx-play-preview:hover span,.yunx-play-preview:focus-visible span{background:#25292cec;border-color:white}
+ .yunx-play-preview small{position:absolute;top:calc(50% + 35px);font-size:13px;color:#ddd}
  .yunx-panel video:fullscreen{width:100vw!important;height:100vh!important;max-height:none!important;object-fit:contain;background:#000}
  .yunx-panel{min-width:0;align-self:stretch}.yunx-panel>progress{display:block;flex:none;align-self:stretch;width:100%;height:6px;box-sizing:border-box;margin:0;accent-color:#4d8d74}.yunx-panel .yunx-status{min-width:0;width:100%}.yunx-panel .media-video-meta strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.yunx-panel .yunx-download-choices{min-width:0;max-width:100%}
  `;document.head.append(style);
  const $=s=>panel.querySelector(s),code=$('.yunx-code'),secret=code.querySelector('input'),message=$('[data-yunx-status]'),options=$('[data-yunx-options]'),stop=$('[data-yunx-stop]'),retry=$('[data-yunx-retry]'),preview=$('[data-yunx-preview]'),selection=$('[data-yunx-selection]'),actions=$('[data-yunx-actions]');
- let timer,progressTimer,revision=0,current=null,inspected=null,busy=false,operation=0,previewKey='';
+ let timer,progressTimer,revision=0,current=null,inspected=null,busy=false,sampling=false,operation=0,previewKey='';
  const progress=$('progress');
  const showProgress=()=>{progress.hidden=false;progress.removeAttribute('value');progress.removeAttribute('max');};
  const hideProgress=()=>{clearInterval(progressTimer);progressTimer=null;progress.hidden=true;progress.removeAttribute('value');progress.removeAttribute('max');};
  const checked=r=>{if(!r?.ok)throw Error(r?.reason||'解析未完成');return r;};
  const clearPreview=()=>{$('[data-yunx-duration]').hidden=true;$('[data-yunx-quality]').textContent='';preview.querySelectorAll('video,audio').forEach(p=>p.pause());preview.replaceChildren();preview.hidden=true;$('[data-yunx-empty]').hidden=false;};
  const selected=()=>current?.parsed.options.find(o=>o.id===selection.value);
- const sync=()=>{const item=selected();actions.hidden=!item;for(const b of panel.querySelectorAll('[data-yunx-options] button,[data-yunx-actions] button,[data-yunx-actions] select,[data-yunx-actions] input'))b.disabled=busy;const meta=$('[data-yunx-meta]');meta.hidden=!item;$('[data-yunx-title]').textContent=current?.parsed.title||item?.label||'';$('[data-yunx-title]').title=$('[data-yunx-title]').textContent;const variants=current?.parsed.options||[];const qualities=!current?.parsed.platform&&variants.length>1&&variants.every(o=>o.kind==='video'&&String(o.quality||'').trim());$('[data-yunx-choice-label]').textContent=qualities?'清晰度':'下载项目';selection.setAttribute('aria-label',qualities?'清晰度':'下载项目');selection.closest('label').hidden=selection.options.length<2;$('.yunx-status').hidden=!busy&&!preview.hidden&&message.textContent.startsWith('预览已就绪');$('[data-yunx-audio-choice]').hidden=item?.kind!=='video';};
+ const sync=()=>{const item=selected();actions.hidden=!item;for(const b of panel.querySelectorAll('[data-yunx-options] button,[data-yunx-actions] button,[data-yunx-actions] select,[data-yunx-actions] input'))b.disabled=busy&&!sampling;const meta=$('[data-yunx-meta]');meta.hidden=!item;$('[data-yunx-title]').textContent=current?.parsed.title||item?.label||'';$('[data-yunx-title]').title=$('[data-yunx-title]').textContent;const variants=current?.parsed.options||[];const qualities=!current?.parsed.platform&&variants.length>1&&variants.every(o=>o.kind==='video'&&String(o.quality||'').trim());$('[data-yunx-choice-label]').textContent=qualities?'清晰度':'下载项目';selection.setAttribute('aria-label',qualities?'清晰度':'下载项目');selection.closest('label').hidden=selection.options.length<2;$('.yunx-status').hidden=!busy&&!preview.hidden&&message.textContent.startsWith('预览已就绪');$('[data-yunx-audio-choice]').hidden=item?.kind!=='video';};
  const closeLogin=()=>{const surface=$('[data-yunx-login-surface]');if(!surface||surface.hidden)return;surface.hidden=true;$('[data-yunx-login-close]').hidden=true;void api.yunxAccount({action:'close'});};
  window.addEventListener('resize',closeLogin);window.addEventListener('scroll',closeLogin,true);new MutationObserver(()=>{if(panel.hidden||getComputedStyle(panel).display==='none'){closeLogin();preview.querySelectorAll('video,audio').forEach(p=>p.pause());}}).observe(panel,{attributes:true,attributeFilter:['hidden','style','class']});
  function render(result){
@@ -34,26 +39,79 @@
   const folder=(label,id)=>{const row=document.createElement('div');row.className='yunx-item';const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=()=>void run('browse',id);row.append(b);options.append(row);};
   if(result.parsed.canGoBack)folder('← 上一级目录','..');for(const item of result.parsed.options){if(item.kind==='folder')folder('📁 '+item.label,item.id);else selection.append(new Option(!result.parsed.platform&&result.parsed.options.every(o=>o.kind==='video'&&String(o.quality||'').trim())?item.quality:item.label,item.id));}sync();queueMicrotask(preparePreview);
  }
- function preparePreview(){
-  if(busy||!current||!['video','audio','image'].includes(selected()?.kind))return;
-  if(current.parsed.requiresAccount&&!$('[data-yunx-transfer]')?.checked)return;
-  const key=current.jobId+':'+selection.value;if(previewKey===key)return;previewKey=key;void run('preview');
+ function showPlayer(result,autoplay=false){
+  clearPreview();preview.hidden=false;$('[data-yunx-empty]').hidden=true;const player=document.createElement(result.kind==='image'?'img':result.kind);player.src=result.url;if(result.kind!=='image'){player.controls=true;player.preload='auto';player.setAttribute('controlslist','nodownload noremoteplayback');player.disablePictureInPicture=true;player.onloadedmetadata=()=>{if(!player.isConnected)return;const seconds=Math.floor(player.duration),duration=$('[data-yunx-duration]');duration.hidden=!Number.isFinite(seconds)||seconds<=0;if(!duration.hidden)duration.textContent=(seconds>=3600?Math.floor(seconds/3600)+':':'')+String(Math.floor(seconds/60)%60).padStart(seconds>=3600?2:1,'0')+':'+String(seconds%60).padStart(2,'0');$('[data-yunx-quality]').textContent=player.videoWidth?player.videoWidth+' × '+player.videoHeight:'';};}preview.append(player);
+  if(autoplay&&result.kind!=='image')void player.play().catch(()=>{});
  }
- async function run(action,id=selection.value,favorite=false){
-  if(busy||!current)return;const token=revision,op=++operation,jobId=current.jobId;busy=true;sync();
+ function showPlaySurface(poster){
+  clearPreview();preview.hidden=false;$('[data-yunx-empty]').hidden=true;
+  const button=document.createElement('button');
+  button.type='button';button.className='yunx-play-preview';button.setAttribute('aria-label','播放预览');
+  if(poster){
+   const img=document.createElement('img');img.src=poster;img.alt='';button.append(img);
+  }
+  const play=document.createElement('span');
+  play.innerHTML='<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M6 4.8a1 1 0 0 1 1.5-.87l12 7.2a1 1 0 0 1 0 1.74l-12 7.2A1 1 0 0 1 6 19.2z"/></svg>';
+  button.append(play);
+  if(!poster){const label=document.createElement('small');label.textContent='点击预览';button.append(label);}
+  button.onclick=()=>void run('preview');
+  preview.append(button);
+ }
+ function preparePreview(){
+  if((busy&&!sampling)||!current||!['video','audio','image'].includes(selected()?.kind))return;
+  if(current.parsed.requiresAccount&&!$('[data-yunx-transfer]')?.checked)return;
+  const key=current.jobId+':'+selection.value;if(previewKey===key)return;
+  previewKey=key;
+  void run('preview',selection.value,false,selected().kind!=='image');
+ }
+ function showTransfer(label,bytes,total){
+  message.textContent=label;
+  if(Number.isFinite(total)&&total>0&&Number.isFinite(bytes)&&bytes>=0){
+   progress.max=total;progress.value=Math.min(total,bytes);
+   message.textContent+=' · '+Math.min(99,Math.floor(progress.value/total*100))+'%';
+  }else{
+   progress.removeAttribute('value');progress.removeAttribute('max');
+   if(bytes>0)message.textContent+=' · '+formatFileSize(bytes);
+  }
+ }
+ let pushedTask='';
+ window.nativeAPI?.onMediaDownloadProgress?.(task=>{
+  if(!busy||sampling||!task.videoJobId||task.videoJobId!==current?.jobId||!task.stageLabel)return;
+  pushedTask=task.id;
+  showTransfer(task.stageLabel,task.receivedBytes,task.totalBytes);
+ });
+ async function run(action,id=selection.value,favorite=false,lightweight=false){
+  if((busy&&!sampling)||!current)return;
+  const token=revision,op=++operation,jobId=current.jobId;
+  hideProgress();busy=true;sampling=lightweight;pushedTask='';sync();
   try{
    const allowTemporaryTransfer=$('[data-yunx-transfer]')?.checked===true;
    if(action!=='browse'&&current.parsed.requiresAccount&&!allowTemporaryTransfer)throw Error('请先勾选允许本次临时转存；已有登录记录可直接使用');
-   message.textContent=action==='browse'?'读取目录…':action==='preview'?'正在准备预览…':'正在下载…';showProgress();stop.hidden=false;
-   progressTimer=setInterval(()=>void api.yunxStatus({jobId}).then(r=>{if(token!==revision||op!==operation||!busy||!r.ok)return;message.textContent=r.message||message.textContent;const total=Number(r.total),bytes=Number(r.bytes);if(Number.isFinite(total)&&total>0&&Number.isFinite(bytes)&&bytes>=0){progress.max=total;progress.value=Math.min(total,bytes);message.textContent+=' · '+Math.round(progress.value/total*100)+'%';}else progress.removeAttribute('value');}).catch(()=>{}),500);
-   const result=checked(await api['yunx'+action[0].toUpperCase()+action.slice(1)]({jobId,optionId:id,allowTemporaryTransfer,favorite,audioOnly:action==='download'&&selected()?.kind==='video'&&$('[data-yunx-output]').value==='audio'}));if(token!==revision)return;
+   if(lightweight)showPlaySurface('');
+   message.textContent=action==='browse'?'读取目录…':lightweight?'正在加载预览画面…':action==='preview'?'正在加载预览…':'正在连接下载源…';
+   $('.yunx-status').hidden=false;showProgress();stop.hidden=false;
+   progressTimer=setInterval(()=>void api.yunxStatus({jobId}).then(r=>{
+    if(token!==revision||op!==operation||!busy||!r.ok||pushedTask||r.busy===false)return;
+    showTransfer(r.message||message.textContent,Number(r.bytes),Number(r.total));
+   }).catch(()=>{}),350);
+   const result=checked(await api['yunx'+action[0].toUpperCase()+action.slice(1)]({
+    jobId,optionId:id,allowTemporaryTransfer,favorite,lightweight,
+    audioOnly:action==='download'&&selected()?.kind==='video'&&$('[data-yunx-output]').value==='audio',
+   }));
+   if(token!==revision||op!==operation)return;
    if(action==='browse')render(result);
-   else if(action==='preview'){clearPreview();preview.hidden=false;$('[data-yunx-empty]').hidden=true;const player=document.createElement(result.kind==='image'?'img':result.kind);player.src=result.url;if(result.kind!=='image'){player.controls=true;player.preload='auto';player.setAttribute('controlslist','nodownload noremoteplayback');player.disablePictureInPicture=true;player.onloadedmetadata=()=>{if(!player.isConnected)return;const seconds=Math.floor(player.duration),duration=$('[data-yunx-duration]');duration.hidden=!Number.isFinite(seconds)||seconds<=0;if(!duration.hidden)duration.textContent=(seconds>=3600?Math.floor(seconds/3600)+':':'')+String(Math.floor(seconds/60)%60).padStart(seconds>=3600?2:1,'0')+':'+String(seconds%60).padStart(2,'0');$('[data-yunx-quality]').textContent=player.videoWidth?player.videoWidth+' × '+player.videoHeight:'';};}preview.append(player);message.textContent='预览已就绪，下载或收藏会复用本次文件';}
-   else message.textContent=(favorite?'已收藏：':'已下载：')+result.name;
-  }catch(e){if(token===revision)message.textContent=e.message;}
-  finally{if(op===operation){hideProgress();busy=false;if(token===revision){stop.hidden=true;sync();preparePreview();}}}
+   else if(action==='preview'){
+    if(result.deferred)showPlaySurface(result.poster);
+    else showPlayer(result,!lightweight);
+    message.textContent='预览已就绪';
+   }else{
+    if(result.url&&result.kind===selected()?.kind&&preview.querySelector('.yunx-play-preview'))showPlayer(result);
+    message.textContent=(favorite?'已收藏：':result.fromCache?'已保存：':'已下载：')+result.name;
+   }
+  }catch(e){if(token===revision&&op===operation)message.textContent=e.message;}
+  finally{if(op===operation){hideProgress();busy=false;sampling=false;if(token===revision){stop.hidden=true;sync();preparePreview();}}}
  }
- function reset(){operation++;hideProgress();busy=false;previewKey='';current=null;options.replaceChildren();selection.replaceChildren();actions.hidden=true;$('[data-yunx-meta]').hidden=true;$('.yunx-status').hidden=false;$('[data-yunx-title]').textContent='';$('[data-yunx-output]').value='video';clearPreview();retry.hidden=true;stop.hidden=true;}
+ function reset(){operation++;hideProgress();busy=false;sampling=false;previewKey='';current=null;options.replaceChildren();selection.replaceChildren();actions.hidden=true;$('[data-yunx-meta]').hidden=true;$('.yunx-status').hidden=false;$('[data-yunx-title]').textContent='';$('[data-yunx-output]').value='video';clearPreview();retry.hidden=true;stop.hidden=true;}
  async function inspect(){const token=++revision;clearTimeout(timer);clearTimeout(state.media.videoParseTimer);reset();secret.value='';message.textContent='正在识别链接…';try{await api.yunxStop();if(token!==revision)return;const r=checked(await api.yunxInspect({source:input.value}));if(token!==revision)return;inspected=r.share;code.hidden=!inspected?.needsAccessCode;message.textContent=inspected?.needsAccessCode?'请输入网盘提取码，无需提取码可留空继续。':'粘贴完整分享链接后自动解析';if(!inspected?.needsAccessCode&&/https?:\/\//i.test(input.value))timer=setTimeout(()=>void parse(),400);}catch(e){if(token===revision){message.textContent=e.message;retry.hidden=false;}}}
  async function parse(allowEmptyCode=false){
   clearTimeout(timer);clearTimeout(state.media.videoParseTimer);const token=++revision;reset();const op=operation;busy=true;showProgress();stop.hidden=false;message.textContent='正在解析…';
@@ -65,5 +123,5 @@
  const clearOriginal=clearMediaLaunchInput;clearMediaLaunchInput=async(kind='video')=>{await clearOriginal(kind);if(kind!=='audio')await inspect();};
  code.querySelector('button').onclick=()=>void parse(true);secret.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();void parse(true);}};retry.onclick=()=>void parse();
  selection.onchange=()=>{clearPreview();if(selected()?.kind!=='video')$('[data-yunx-output]').value='video';sync();preparePreview();};$('[data-yunx-output]').onchange=sync;$('[data-yunx-download]').onclick=()=>void run('download');$('[data-yunx-favorite]').onclick=()=>void run('download',selection.value,true);
- stop.onclick=async()=>{revision++;clearTimeout(timer);reset();await api.yunxStop();stop.hidden=true;message.textContent='已停止；完整下载文件保留';};
+ stop.onclick=async()=>{const token=++revision;clearTimeout(timer);reset();await api.yunxStop();if(token!==revision)return;stop.hidden=true;retry.hidden=!input.value.trim();message.textContent='已停止';};
 }

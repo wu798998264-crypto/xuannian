@@ -2633,7 +2633,7 @@ function notifyMediaDownloadsChanged(payload = {}) {
 }
 
 function notifyMediaDownloadProgress(payload = {}) {
-  if (['downloading', 'completed', 'error', 'cancelled'].includes(payload.status)) musicDownloadQueue.advance(payload.id);
+  if (!payload.videoJobId && ['downloading', 'completed', 'error', 'cancelled'].includes(payload.status)) musicDownloadQueue.advance(payload.id);
   if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
   mainWindow.webContents.send('media:downloadProgress', payload || {});
 }
@@ -10089,8 +10089,9 @@ require('./yunx-hooks.cjs').install({
     const dirs = mediaDirectories();
     return mediaCollectionDirectory(favorite ? dirs.favoritePath : dirs.downloadPath, ['image','audio','video'].includes(kind) ? kind : 'video', '');
   },
+  progress: notifyMediaDownloadProgress,
   completed: task => {
-    const record = {id:'yunx-'+crypto.randomUUID(),name:task.name,path:task.path,location:task.favorite?'favorites':'downloads',status:'completed',receivedBytes:task.size,totalBytes:task.size,percent:100,updatedAt:Date.now()};
+    const record = {id:task.id,kind:task.kind,videoJobId:task.videoJobId,fromCache:task.fromCache,name:task.name,path:task.path,location:task.favorite?'favorites':'downloads',status:'completed',receivedBytes:task.size,totalBytes:task.size,percent:100,updatedAt:Date.now()};
     rememberCompletedMediaDownload(record);
     notifyMediaDownloadProgress(record);
     notifyMediaDownloadsChanged({status:'completed',path:task.path,favorite:task.favorite});

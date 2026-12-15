@@ -1,4 +1,4 @@
-import {mkdir,stat,rename,copyFile} from 'node:fs/promises';
+import {mkdir,stat,rename,copyFile,writeFile,readFile,unlink} from 'node:fs/promises';
 import {join,basename,extname} from 'node:path';
 import {createReadStream} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -9,7 +9,7 @@ import {parseXhs} from './parser-xhs.mjs';
 import portal from '../../packages/official/legacy/video-portal-automation.cjs';
 import {downloadYunxHls} from './yunx-hls.mjs';
 import {inspectShareLink,validateShareCode} from '../../packages/ui/share-link.js';
-import {remoteUrl,transferFile,convertMedia,runMediaTool,DOWNLOAD_FORMATS} from './video-transfer.mjs';
+import {remoteUrl,readPreviewSample,transferFile,convertMedia,runMediaTool,DOWNLOAD_FORMATS} from './video-transfer.mjs';
 
 const fail=(message,code='YUNX_PARSE_FAILED')=>Object.assign(Error(message),{code});
 const musicVerification={title:'神思 · 音乐站验证'};
@@ -47,15 +47,50 @@ export function createYunxVideoParser({engineFactory,BrowserWindow,allowTestLoop
   catch(error){stop(jobId);throw error;}
  }
  async function browse({jobId,optionId,signal}){const entry=checked(jobId);signal=AbortSignal.any([entry.controller.signal,...signal?[signal]:[]]);signal.throwIfAborted();if(optionId==='..'){if(!entry.parents.length)throw fail('已是分享根目录');entry.result=entry.parents.pop();return entry.result;}const option=entry.result.options.find(o=>o.id===optionId);if(option?.kind!=='folder')throw fail('请选择网盘目录');const result=publicResult(await entry.engine.request({action:'select',id:optionId},{signal}));entry.parents.push(entry.result);entry.result={...result,canGoBack:true};return entry.result;}
+ // The bridge accepts one selection at a time. A click while the poster is
+ // being prepared must reuse that selection without waiting for the sample.
+ async function selectMedia(entry,id,signal){
+  if(entry.direct)return entry.direct;
+  if(entry.media)return entry.media.get(id);
+  while(entry.selection){
+   if(entry.selection.id===id)return entry.selection.pending;
+   await entry.selection.pending.catch(()=>{});
+   signal?.throwIfAborted();
+  }
+  signal?.throwIfAborted();
+  const pending=entry.engine.request({action:'select',id},{signal:entry.controller.signal});
+  entry.selection={id,pending};
+  try{return await pending;}finally{if(entry.selection?.pending===pending)entry.selection=null;}
+ }
+ async function previewFrame({jobId,optionId,directory,signal}){
+  const entry=checked(jobId),option=entry.result.options.find(o=>o.id===optionId);
+  if(option?.kind!=='video'||entry.result.platform||entry.result.requiresAccount||entry.music)return null;
+  signal=AbortSignal.any([entry.controller.signal,AbortSignal.timeout(6000),...(signal?[signal]:[])]);
+  const media=await selectMedia(entry,optionId,signal);
+  signal.throwIfAborted();
+  if(!media?.url||media.isHls||media.transferNotice)return null;
+  const sample=await readPreviewSample(media.url,{signal,headers:media.headers||{},allowTestLoopback});
+  if(!sample)return null;
+  await mkdir(directory,{recursive:true});
+  const input=join(directory,'sample.bin'),image=join(directory,'frame.jpg');
+  try{
+   await writeFile(input,sample,{flag:'wx',signal});
+   await runMediaTool(ffmpeg,['-nostdin','-v','error','-y','-protocol_whitelist','file,pipe','-format_whitelist','mov,mp4,m4a,3gp,3g2,mj2,matroska,webm','-max_pixels','33554432','-i',input,'-map','0:v:0','-frames:v','1','-vf','scale=960:540:force_original_aspect_ratio=decrease','-q:v','4','-update','1',image],{signal,timeout:4500});
+   const file=await stat(image);if(file.size<4||file.size>1024*1024)return null;
+   return 'data:image/jpeg;base64,'+(await readFile(image)).toString('base64');
+  }finally{
+   await Promise.all([input,image].map(file=>unlink(file).catch(()=>{})));
+  }
+ }
  async function download({jobId,optionId,format,directory,signal,onProgress=()=>{},shareProfileId,allowTemporaryTransfer=false}){
   const entry=checked(jobId),option=entry.result.options.find(o=>o.id===optionId);if(!option||!option.formats.includes(format))throw fail('下载项无效');signal=AbortSignal.any([entry.controller.signal,...signal?[signal]:[]]);
   let media;if(entry.media)media=entry.media.get(optionId);
   else if(entry.music){onProgress({message:'正在读取所选歌曲的下载地址'});const url=entry.music.get(optionId),result=JSON.parse(await browser.extract({key:jobId,url,ready:'!!document.querySelector("audio")',extract:portal.buildPortalScript({mode:'music-preview',timeoutMs:20000}),manualVerification:musicVerification,onProgress},{signal}));if(!result.ok||!result.previewUrl)throw fail(result.reason==='human-verification'?'音乐站需要人工验证':'该歌曲未返回试听或下载地址');media={url:result.previewUrl,headers:{Referer:url}};}
   else if(entry.result.requiresAccount){if(!accounts||!shareProfileId||allowTemporaryTransfer!==true)throw fail('请选择已登录的百度浏览器配置，并确认本次临时转存','SHARE_ACCOUNT_AUTHORIZATION_REQUIRED');media=await accounts.withSession(shareProfileId,cookie=>entry.engine.request({action:'select',id:optionId,cookie,allowTemporaryTransfer:true},{signal}));}
-  else media=entry.direct||await entry.engine.request({action:'select',id:optionId},{signal});remoteUrl(media.url,{allowTestLoopback});await mkdir(directory,{recursive:true});const raw=join(directory,'source.bin');if(media.transferNotice)onProgress({message:media.transferNotice});
+  else media=await selectMedia(entry,optionId,signal);remoteUrl(media.url,{allowTestLoopback});await mkdir(directory,{recursive:true});const raw=join(directory,'source.bin');if(media.transferNotice)onProgress({message:media.transferNotice});
   if(media.isHls)await downloadYunxHls(media.url,raw,{signal,onProgress,headers:media.headers||{},directory,ffmpeg,allowTestLoopback});
   else await transferFile(media.url,raw,{signal,onProgress,headers:media.headers||{},useSystemProxy:true,allowTestLoopback,allowText:option.kind==='file'});
-  if(media.audioUrl){const audio=join(directory,'audio.bin'),merged=join(directory,'merged.mp4');await transferFile(media.audioUrl,audio,{signal,onProgress,headers:media.audioHeaders||{},useSystemProxy:true,allowTestLoopback});await runMediaTool(ffmpeg,['-v','error','-nostdin','-y','-protocol_whitelist','file,pipe','-i',raw,'-i',audio,'-map','0:v:0','-map','1:a:0','-c','copy',merged],{signal});await rename(merged,raw);}
+  if(media.audioUrl){const audio=join(directory,'audio.bin'),merged=join(directory,'merged.mp4');onProgress({phase:'audio',message:'正在下载音轨',bytes:0,total:0});await transferFile(media.audioUrl,audio,{signal,onProgress:p=>onProgress({...p,phase:'audio',message:'正在下载音轨'}),headers:media.audioHeaders||{},useSystemProxy:true,allowTestLoopback});onProgress({phase:'merging',message:'正在合并音视频',bytes:0,total:0});await runMediaTool(ffmpeg,['-v','error','-nostdin','-y','-protocol_whitelist','file,pipe','-i',raw,'-i',audio,'-map','0:v:0','-map','1:a:0','-c','copy',merged],{signal});await rename(merged,raw);}
   if(option.kind==='file'){const hash=createHash('sha256');for await(const chunk of createReadStream(raw))hash.update(chunk);return {path:raw,name:safeName(option.label),kind:'file',mimeType:'application/octet-stream',size:(await stat(raw)).size,sha256:hash.digest('hex'),sourceUrl:entry.sourceUrl,provider:entry.result.provider};}
   const output=await verifiedMedia(raw,{kind:option.kind,format,directory,signal,onProgress});return {...output,name:safeName(entry.result.platform||entry.result.options.length>1?option.label:entry.result.title).replace(/\.[a-z0-9]{2,5}$/i,'')+'.'+output.extension,sourceUrl:entry.sourceUrl,provider:entry.result.provider};
  }
@@ -72,5 +107,5 @@ export function createYunxVideoParser({engineFactory,BrowserWindow,allowTestLoop
   try{const out=await verifiedMedia(output.path,{kind:'audio',format:'mp3',directory,signal,onProgress});return {...out,name:safeName(output.name).replace(/\.[a-z0-9]{2,5}$/i,'')+'.mp3',sourceUrl:output.sourceUrl,provider:output.provider};}
   catch(error){if(error.message==='解析结果不包含所选媒体内容')throw fail('该视频没有音轨，无法仅下载音频','VIDEO_AUDIO_UNAVAILABLE');throw error;}
  }
- return {parse,browse,download,extractAudio,connectAccounts:provider=>{if(accounts)throw fail('网盘账号提供方已绑定');accounts=provider;},accounts:async()=>accounts?accounts.list():[],openAccount:async profileId=>{if(!accounts)throw fail('请先启用浏览器扩展');return accounts.open(profileId);},has:id=>sessions.has(id),stop,close:()=>{for(const id of sessions.keys())stop(id);browser.close();},open:()=>{throw fail('解析在后台直接解析，无需打开解析网站');},recoverDownload:async({directory,kind,format,title,signal,onProgress})=>{if(kind==='file')throw fail('文件下载恢复需要重新解析并核对分享权限');const out=await verifiedMedia(join(directory,'source.bin'),{kind,format,directory,signal,onProgress});return {...out,name:safeName(title).replace(/\.[a-z0-9]{2,5}$/i,'')+'.'+out.extension};}};
+ return {parse,browse,previewFrame,download,extractAudio,connectAccounts:provider=>{if(accounts)throw fail('网盘账号提供方已绑定');accounts=provider;},accounts:async()=>accounts?accounts.list():[],openAccount:async profileId=>{if(!accounts)throw fail('请先启用浏览器扩展');return accounts.open(profileId);},has:id=>sessions.has(id),stop,close:()=>{for(const id of sessions.keys())stop(id);browser.close();},open:()=>{throw fail('解析在后台直接解析，无需打开解析网站');},recoverDownload:async({directory,kind,format,title,signal,onProgress})=>{if(kind==='file')throw fail('文件下载恢复需要重新解析并核对分享权限');const out=await verifiedMedia(join(directory,'source.bin'),{kind,format,directory,signal,onProgress});return {...out,name:safeName(title).replace(/\.[a-z0-9]{2,5}$/i,'')+'.'+out.extension};}};
 }
