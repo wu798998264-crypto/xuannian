@@ -1,8 +1,16 @@
 const { BaseWindow, WebContentsView } = require('electron');
 
 function createApplicationWindow(options) {
-  const { webPreferences, ...windowOptions } = options;
-  const window = new BaseWindow(windowOptions);
+  const { webPreferences, windowsAppDetails, ...windowOptions } = options;
+  // Apply the window's own AppUserModelID before Explorer first groups it.
+  // In particular, do not inherit a terminal or updater's taskbar identity.
+  const showAfterSetup = windowsAppDetails && windowOptions.show !== false;
+  const window = new BaseWindow(showAfterSetup ? { ...windowOptions, show: false } : windowOptions);
+  if (windowsAppDetails) {
+    window.setAppDetails(windowsAppDetails);
+    window.setSkipTaskbar(!!windowOptions.skipTaskbar);
+    if (windowOptions.icon) window.setIcon(windowOptions.icon);
+  }
   const applicationView = new WebContentsView({ webPreferences });
   applicationView.setBackgroundColor(options.backgroundColor || '#ffffff');
   Object.defineProperties(window, {
@@ -23,6 +31,7 @@ function createApplicationWindow(options) {
   window.on('closed', () => {
     if (!applicationView.webContents.isDestroyed()) applicationView.webContents.close();
   });
+  if (showAfterSetup) window.show();
   return window;
 }
 

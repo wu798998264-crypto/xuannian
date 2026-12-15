@@ -1,67 +1,54 @@
 !ifndef BUILD_UNINSTALLER
-Var XuanNianUpgradeBackup
-Var XuanNianUpgradeStoragePath
+Var XuanNianBackupTicket
+Var XuanNianBackupStatus
 
-!macro BackupXuanNianData SOURCE_DIR BACKUP_DIR TAG
-  IfFileExists "${SOURCE_DIR}\xuannian-data.json" 0 backup_done_${TAG}
-  CreateDirectory "${BACKUP_DIR}"
-  CopyFiles /SILENT "${SOURCE_DIR}\xuannian-data.json" "${BACKUP_DIR}"
-
-  IfFileExists "${SOURCE_DIR}\xuannian-assets\*.*" 0 +3
-  CreateDirectory "${BACKUP_DIR}\xuannian-assets"
-  CopyFiles /SILENT "${SOURCE_DIR}\xuannian-assets\*.*" "${BACKUP_DIR}\xuannian-assets"
-
-  IfFileExists "${SOURCE_DIR}\clipboard-images\*.*" 0 +3
-  CreateDirectory "${BACKUP_DIR}\clipboard-images"
-  CopyFiles /SILENT "${SOURCE_DIR}\clipboard-images\*.*" "${BACKUP_DIR}\clipboard-images"
-
-  IfFileExists "${SOURCE_DIR}\screenshots\*.*" 0 backup_done_${TAG}
-  CreateDirectory "${BACKUP_DIR}\screenshots"
-  CopyFiles /SILENT "${SOURCE_DIR}\screenshots\*.*" "${BACKUP_DIR}\screenshots"
-  backup_done_${TAG}:
+!macro PrepareXuanNianUpgrade
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\XuanNianUpgrade.exe "${PROJECT_DIR}\src\native\XuanNianUpgrade.exe"
+  StrCpy $XuanNianBackupTicket "$PLUGINSDIR\xuannian-upgrade.ticket"
+  DetailPrint "正在校验并备份收藏、剪贴板历史及附件…"
+  xn_prepare:
+    ClearErrors
+    StrCpy $XuanNianBackupStatus "1"
+    ExecWait '"$PLUGINSDIR\XuanNianUpgrade.exe" prepare "$XuanNianBackupTicket" "${VERSION}" "$INSTDIR"' $XuanNianBackupStatus
+    IfErrors xn_backup_failed
+    StrCmp $XuanNianBackupStatus "0" xn_backup_ready
+    StrCmp $XuanNianBackupStatus "10" 0 xn_backup_failed
+    MessageBox MB_RETRYCANCEL|MB_ICONINFORMATION "请先保存编辑内容，在右下角托盘中退出玄念，然后重试。安装程序不会强制结束玄念。" /SD IDCANCEL IDRETRY xn_prepare
+    SetErrorLevel 10
+    Abort
+  xn_backup_failed:
+    MessageBox MB_OK|MB_ICONSTOP "收藏或剪贴板备份未通过校验，已停止安装。请检查存储目录、文件访问权限和可用空间。" /SD IDOK
+    SetErrorLevel 11
+    Abort
+  xn_backup_ready:
 !macroend
 
-!macro RestoreXuanNianData BACKUP_DIR TARGET_DIR TAG
-  IfFileExists "${BACKUP_DIR}\xuannian-data.json" 0 restore_done_${TAG}
-  CreateDirectory "${TARGET_DIR}"
-  CopyFiles /SILENT "${BACKUP_DIR}\xuannian-data.json" "${TARGET_DIR}"
-
-  IfFileExists "${BACKUP_DIR}\xuannian-assets\*.*" 0 +3
-  CreateDirectory "${TARGET_DIR}\xuannian-assets"
-  CopyFiles /SILENT "${BACKUP_DIR}\xuannian-assets\*.*" "${TARGET_DIR}\xuannian-assets"
-
-  IfFileExists "${BACKUP_DIR}\clipboard-images\*.*" 0 +3
-  CreateDirectory "${TARGET_DIR}\clipboard-images"
-  CopyFiles /SILENT "${BACKUP_DIR}\clipboard-images\*.*" "${TARGET_DIR}\clipboard-images"
-
-  IfFileExists "${BACKUP_DIR}\screenshots\*.*" 0 restore_done_${TAG}
-  CreateDirectory "${TARGET_DIR}\screenshots"
-  CopyFiles /SILENT "${BACKUP_DIR}\screenshots\*.*" "${TARGET_DIR}\screenshots"
-  restore_done_${TAG}:
+; Run after the install directory has been chosen, before the old uninstaller.
+; The stock check can terminate the process with writes still outstanding.
+!macro customCheckAppRunning
+  !insertmacro PrepareXuanNianUpgrade
 !macroend
 
 !macro customInit
-  InitPluginsDir
-  StrCpy $XuanNianUpgradeBackup "$PLUGINSDIR\xuannian-upgrade-backup"
-  !insertmacro BackupXuanNianData "$APPDATA\玄念" "$XuanNianUpgradeBackup\stable" STABLE
-  !insertmacro BackupXuanNianData "$APPDATA\xuannian" "$XuanNianUpgradeBackup\legacy" LEGACY
-
-  ReadRegStr $XuanNianUpgradeStoragePath HKCU "Software\XuanNian2.0" "StoragePath"
-  ${If} $XuanNianUpgradeStoragePath != ""
-  ${AndIf} $XuanNianUpgradeStoragePath != "$APPDATA\玄念"
-  ${AndIf} $XuanNianUpgradeStoragePath != "$APPDATA\xuannian"
-    !insertmacro BackupXuanNianData "$XuanNianUpgradeStoragePath" "$XuanNianUpgradeBackup\custom" CUSTOM
+  ; Electron-builder skips CHECK_APP_RUNNING for the inner UAC process.
+  ${If} ${UAC_IsInnerInstance}
+    !insertmacro PrepareXuanNianUpgrade
   ${EndIf}
 !macroend
 
 !macro customInstall
-  !insertmacro RestoreXuanNianData "$XuanNianUpgradeBackup\stable" "$APPDATA\玄念" STABLE
-  !insertmacro RestoreXuanNianData "$XuanNianUpgradeBackup\legacy" "$APPDATA\xuannian" LEGACY
-  ${If} $XuanNianUpgradeStoragePath != ""
-  ${AndIf} $XuanNianUpgradeStoragePath != "$APPDATA\玄念"
-  ${AndIf} $XuanNianUpgradeStoragePath != "$APPDATA\xuannian"
-    !insertmacro RestoreXuanNianData "$XuanNianUpgradeBackup\custom" "$XuanNianUpgradeStoragePath" CUSTOM
-  ${EndIf}
+  DetailPrint "正在核对升级前后的收藏、剪贴板历史及附件…"
+  ClearErrors
+  StrCpy $XuanNianBackupStatus "1"
+  ExecWait '"$PLUGINSDIR\XuanNianUpgrade.exe" verify "$XuanNianBackupTicket" "${VERSION}" "$INSTDIR"' $XuanNianBackupStatus
+  IfErrors xn_verify_failed
+  StrCmp $XuanNianBackupStatus "0" xn_verify_ready
+  xn_verify_failed:
+    MessageBox MB_OK|MB_ICONSTOP "升级后资料核对失败。现有文件和备份均已保留。请先检查本机备份目录 $LOCALAPPDATA\XuanNian\UpgradeBackups，暂勿继续编辑。" /SD IDOK
+    SetErrorLevel 12
+    Abort
+  xn_verify_ready:
 
   Delete "$DESKTOP\玄念6.0.lnk"
   Delete "$DESKTOP\玄念6.0.1.lnk"

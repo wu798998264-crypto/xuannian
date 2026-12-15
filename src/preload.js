@@ -123,14 +123,14 @@ contextBridge.exposeInMainWorld('nativeAPI', {
   async getFileThumbnail(filePath, size = {}) {
     return ipcRenderer.invoke('file:getThumbnail', filePath || '', size || {});
   },
-  async showFileContextMenu(filePath) {
-    return ipcRenderer.invoke('file:showContextMenu', filePath || '');
+  async showFileContextMenu(filePath, taskId = '') {
+    return ipcRenderer.invoke('file:showContextMenu', filePath || '', taskId);
   },
   async showItemContextMenu(kind, options = {}) {
     return ipcRenderer.invoke('ui:showItemContextMenu', String(kind || ''), options || {});
   },
-  async startFileDrag(filePath) {
-    return ipcRenderer.invoke('file:startDrag', filePath || '');
+  async startFileDrag(filePath, taskId = '') {
+    return ipcRenderer.invoke('file:startDrag', filePath || '', taskId);
   },
   setNativeTheme(theme = 'system') {
     ipcRenderer.send('ui:setNativeTheme', String(theme || 'system'));
@@ -394,8 +394,8 @@ contextBridge.exposeInMainWorld('nativeAPI', {
   async deleteLocalMediaBatch(filePaths, location) {
     return ipcRenderer.invoke('media:deleteLocalBatch', Array.isArray(filePaths) ? filePaths : [], location || 'downloads');
   },
-  async deleteMediaDownloadHistoryItem(taskId) {
-    return ipcRenderer.invoke('media:deleteDownloadHistoryItem', taskId || '');
+  async deleteMediaDownloadHistoryItem(taskId, recordOnly = false) {
+    return ipcRenderer.invoke('media:deleteDownloadHistoryItem', taskId || '', !!recordOnly);
   },
   async clearMediaDownloadHistory() {
     return ipcRenderer.invoke('media:clearDownloadHistory');
@@ -405,9 +405,6 @@ contextBridge.exposeInMainWorld('nativeAPI', {
   },
   async setMediaDownloadTaskPaused(taskId, paused = true) {
     return ipcRenderer.invoke('media:setDownloadTaskPaused', taskId || '', !!paused);
-  },
-  async getLocalMediaPlaybackUrl(filePath) {
-    return ipcRenderer.invoke('media:localPlaybackUrl', filePath || '');
   },
   async openMediaPortal(url, downloadTarget = 'download', sourceText = '', autoSubmit = false, collection = '', qualityPreference = '', automationMode = '', originalSourceText = '') {
     return ipcRenderer.invoke('media:openPortal', url || '', downloadTarget || 'download', sourceText || '', !!autoSubmit, collection || '', qualityPreference || '', automationMode || '', originalSourceText || '');
@@ -527,8 +524,8 @@ contextBridge.exposeInMainWorld('nativeAPI', {
       return '';
     }
   },
-  async openPath(filePath) {
-    return ipcRenderer.invoke('file:open', filePath);
+  async openPath(filePath, taskId = '') {
+    return ipcRenderer.invoke('file:open', filePath, taskId);
   },
   async openExternal(url) {
     return ipcRenderer.invoke('shell:openExternal', url || '');
@@ -548,12 +545,15 @@ contextBridge.exposeInMainWorld('nativeAPI', {
   async createStickyNoteWindow(options = {}) {
     return ipcRenderer.invoke('sticky:create', options || {});
   },
+  getStickyDraftContext() {
+    return ipcRenderer.invoke('sticky:draftContext');
+  },
   async canPinStickyNote() {
     return ipcRenderer.invoke('sticky:canPin');
   },
   async backupStickyToClipboard(payload) {
     const result = await ipcRenderer.invoke('sticky:backupClipboard', payload || {});
-    replaceCache(await ipcRenderer.invoke('data:load'));
+    invalidateCache();
     return result;
   },
   async closeAllStickyNotes() {
@@ -633,12 +633,22 @@ contextBridge.exposeInMainWorld('nativeAPI', {
     return ipcRenderer.invoke('clipboard:captureNow');
   },
   onClipboardRecords(callback) {
-    ipcRenderer.on('native-clipboard-records', (_event, records) => {
-      load().then((data) => {
-        data.records = records;
-        replaceCache(data);
-        callback(records);
-      });
+    ipcRenderer.on('native-clipboard-records', (_event, packet) => {
+      // Keep mutations on complete, current data. Display updates need only
+      // the changed rows and their order, including across context isolation.
+      invalidateCache();
+      callback(packet);
+    });
+  },
+  getQuickSnapshot(version, firstPageSize) {
+    return ipcRenderer.invoke('quick:snapshot', version, firstPageSize);
+  },
+  onQuickRecords(callback) {
+    ipcRenderer.on('quick:records', (_event, packet) => {
+      // The display feed is read-only. A subsequent edit must load a fresh,
+      // complete snapshot instead of saving a partial view of the library.
+      invalidateCache();
+      callback(packet);
     });
   },
   onQuickRefresh(callback) {

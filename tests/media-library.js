@@ -146,7 +146,7 @@ async function run() {
   assert.strictEqual(mediaKindForPath('song.lrc'), 'audio');
   assert.strictEqual(mediaKindForPath('cover.JPG'), 'image');
   assert.strictEqual(mediaKindForPath('cover.webp'), 'image');
-  assert.deepStrictEqual(MEDIA_LIBRARY_KINDS, ['video', 'audio']);
+  assert.deepStrictEqual(MEDIA_LIBRARY_KINDS, ['video', 'audio', 'image']);
   assert.strictEqual(isLyricsPath('song.LRC'), true);
   assert.strictEqual(mediaKindForPath('setup.exe'), '');
   assert.strictEqual(isAllowedPortalUrl('https://www.hellotik.app/zh/kuaishou'), true);
@@ -199,9 +199,16 @@ async function run() {
   fs.utimesSync(path.join(downloads, 'song.mp3'), nowSeconds - 20, nowSeconds - 20);
   fs.utimesSync(lyricsPath, nowSeconds, nowSeconds);
   try {
-    let items = await listMediaFiles(downloads, favorites);
-    assert.deepStrictEqual(items.map((item) => item.kind).sort(), ['audio', 'audio', 'video']);
-    assert.strictEqual(items.some((item) => item.name === 'cover.jpg'), false, 'images must not be returned as a media-library category');
+    const { createMediaDownloads } = require('../src/media-downloads');
+    const store = createMediaDownloads(path.join(root, 'history.json'));
+    for (const file of ['clip.mp4', 'song.mp3', 'cover.jpg', '音乐/song歌词.lrc']) {
+      const target = path.join(downloads, file);
+      store.record({ id: file, name: path.basename(file), status: 'completed', path: target,
+        updatedAt: Math.floor(fs.statSync(target).mtimeMs), location: 'downloads' });
+    }
+    let items = await listMediaFiles(await store.list(), favorites);
+    assert.deepStrictEqual(items.map((item) => item.kind).sort(), ['audio', 'audio', 'image', 'video']);
+    assert.strictEqual(items.some((item) => item.name === 'cover.jpg' && item.kind === 'image'), true, 'tracked images must appear in the media library');
     assert.deepStrictEqual(items.filter((item) => item.kind === 'audio').map((item) => item.name), ['song歌词.lrc', 'song.mp3']);
     assert.strictEqual(items.find((item) => item.name === 'song歌词.lrc')?.lyrics, true);
     const rejectedLyricsFavorite = await copyMediaToFavorites(lyricsPath, favorites);
@@ -218,7 +225,7 @@ async function run() {
     assert.strictEqual(moved.ok, true);
     assert.strictEqual(fs.existsSync(moved.path), true);
     let collections = await listMediaCollections(downloads);
-    assert.deepStrictEqual(Object.keys(collections).sort(), ['audio', 'video']);
+    assert.deepStrictEqual(Object.keys(collections).sort(), ['audio', 'image', 'video']);
     assert.deepStrictEqual(collections.audio, ['工作配乐']);
     const renamed = await renameMediaCollection(downloads, 'audio', '工作配乐', '常用配乐');
     assert.strictEqual(renamed.ok, true);
@@ -247,7 +254,7 @@ async function run() {
     assert.deepStrictEqual(managed.map((item) => item.name).sort(), ['live.mp3', 'song.mp3', 'song歌词.lrc']);
     fs.unlinkSync(path.join(downloads, '音乐', 'song.mp3'));
     fs.unlinkSync(path.join(downloads, '音乐', '现场录音', 'live.mp3'));
-    items = await listMediaFiles(downloads, favorites);
+    items = await listMediaFiles(await store.list({ force: true }), favorites);
     assert.strictEqual(items.some((item) => item.name === 'song.mp3'), false);
     assert.strictEqual(items.some((item) => item.name === 'song歌词.lrc' && item.location === 'downloads'), true);
     assert.strictEqual(items.some((item) => item.favorite), true);

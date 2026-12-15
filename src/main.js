@@ -80,14 +80,19 @@ const {
   isGequbaoMusicUrl,
 } = require('./music-lyrics');
 const { writeVideoCover } = require('./media-cover');
+const { createFeed: createQuickRecordFeed } = require('./quick-records');
+const { createMediaDownloads } = require('./media-downloads');
+const { physicalKey, prepareUpgradeCheckpoint } = require('./upgrade-checkpoint');
 
 let mainWindow;
+let mainRecordFeed = createQuickRecordFeed();
 let quickWindow;
 let quickWindowEditorMode = false;
 let quickWindowNormalBounds = null;
 let dataRevision = 0;
 let quickWindowRevision = -1;
-let quickWindowWarmRefreshTimer = null;
+let quickRecordFeed = createQuickRecordFeed();
+let quickWindowNeedsSnapshot = false;
 let quickWindowPrewarmTimer = null;
 let quickWindowDataDirty = false;
 let quickOutsideCloseTimer = null;
@@ -101,7 +106,6 @@ const stickyResizeSessions = new Map();
 const stickyAspectRatios = new Map();
 const stickyNoteWindows = new Map();
 let prewarmedStickyDraftWindow = null;
-let prewarmedStickyDraftRevision = -1;
 let stickyDraftPrewarmTimer = null;
 let startupDataProtectionComplete = false;
 const STICKY_FREE_GRID_ITEM_SIZE = 112;
@@ -127,10 +131,6 @@ let screenshotHotkey = 'Ctrl+Alt+D';
 let quickStickyHotkey = 'Ctrl+Alt+S';
 let fileSearchHotkey = 'Ctrl+Alt+A';
 let fileSearchService = null;
-let mediaExternalSearchService = null;
-let mediaExternalAudioMonitorTimer = null;
-let mediaExternalAudioMonitorBusy = false;
-const mediaExternalAudioTrackers = new Map();
 let lastQuickToggleAt = 0;
 let lastPasteTargetHwnd = '';
 let lastPasteTargetAt = 0;
@@ -257,7 +257,6 @@ const MEDIA_PREVIEW_DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const MEDIA_PORTAL_VIDEO_RESULT_TIMEOUT_MS = 30 * 1000;
 const MEDIA_PORTAL_VIDEO_EXTENDED_RESULT_TIMEOUT_MS = 40 * 1000;
 const MEDIA_DOWNLOAD_HISTORY_FILE = 'xuannian-media-download-history.json';
-const MEDIA_EXTERNAL_AUDIO_TIMEOUT_MS = 15 * 60 * 1000;
 const STARTUP_MIGRATION_STATE_FILE = 'xuannian-migration-state.json';
 const RECORDS_JOURNAL_FILE = 'xuannian-records.json';
 const RESIZE_EDGES = new Set(['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']);
@@ -290,13 +289,16 @@ function configureStableUserDataPath() {
   } catch {}
 }
 
+// Pin the same identity as the installed shortcut before the first native window.
+const WINDOWS_APP_ID = 'app.xuannian.desktop';
+if (process.platform === 'win32') app.setAppUserModelId(WINDOWS_APP_ID);
 configureStableUserDataPath();
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    showMainWindow();
+    if (startupDataProtectionComplete) showMainWindow();
   });
 }
 
@@ -742,8 +744,29 @@ async function downloadAppUpdate() {
   }
 }
 
-function installAppUpdate() {
-  if (updateState.status !== 'downloaded') return false;
+let installingUpdate = false;
+async function installAppUpdate() {
+  if (updateState.status !== 'downloaded' || installingUpdate) return false;
+  installingUpdate = true;
+  const automatic = !updateState.manualInstall;
+  if (automatic) stopClipboardWatcher();
+  try {
+    await flushDataWrites(15000);
+    if (dataWriter.hasPending() || recordsWriter.hasPending()) throw new Error('仍有资料等待保存');
+    if (launchAppUpdate()) return true;
+    throw new Error('未找到已下载的安装包');
+  } catch (error) {
+    runtimeLog('update postponed: ' + error.message);
+    isQuitting = false;
+    if (automatic) startClipboardWatcher();
+    setUpdateState({ status: 'downloaded', message: '已暂停更新，请确认资料保存完成、存储目录可用后重试。' });
+    return false;
+  } finally {
+    installingUpdate = false;
+  }
+}
+
+function launchAppUpdate() {
   if (updateState.manualInstall) {
     if (updateState.downloadedFile && fs.existsSync(updateState.downloadedFile)) {
       if (process.platform === 'darwin') shell.openPath(updateState.downloadedFile);
@@ -799,6 +822,7 @@ function showMainWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) {
     createWindow();
   }
+  if (process.platform === 'win32') mainWindow.setSkipTaskbar(false);
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
@@ -845,186 +869,6 @@ function getFileSearchService() {
   return fileSearchService;
 }
 
-function getMediaExternalSearchService() {
-  if (!mediaExternalSearchService) {
-    mediaExternalSearchService = new FileSearchService({
-      platform: process.platform,
-      userDataPath: app.getPath('userData'),
-      resourcesPath: process.resourcesPath,
-      appPath: app.getAppPath(),
-      isPackaged: app.isPackaged,
-    });
-  }
-  return mediaExternalSearchService;
-}
-
-function normalizedExternalAudioName(value = '') {
-  return path.basename(String(value || ''), path.extname(String(value || '')))
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, '');
-}
-
-function externalAudioSearchQuery(displayName = '') {
-  const title = String(displayName || '').split(/\s+-\s+/)[0] || String(displayName || '');
-  const tokens = title
-    .normalize('NFKC')
-    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 4);
-  return tokens.join(' ') || 'dm:today';
-}
-
-function externalAudioNameScore(filePath, displayName = '') {
-  const candidate = normalizedExternalAudioName(filePath);
-  const full = normalizedExternalAudioName(displayName);
-  const title = normalizedExternalAudioName(String(displayName || '').split(/\s+-\s+/)[0]);
-  if (!candidate) return 0;
-  if (full.length >= 2 && (candidate.includes(full) || full.includes(candidate))) return 200 + Math.min(candidate.length, full.length);
-  if (title.length >= 2 && (candidate.includes(title) || title.includes(candidate))) return 100 + Math.min(candidate.length, title.length);
-  return 0;
-}
-
-async function searchExternalAudioCandidates(tracker) {
-  if (!['win32', 'darwin'].includes(process.platform)) return [];
-  const result = await getMediaExternalSearchService().search(tracker.query, {
-    type: 'audio',
-    sort: 'modified',
-    direction: 'desc',
-    limit: 120,
-  });
-  if (!result?.ready || !Array.isArray(result.results)) return [];
-  return result.results
-    .filter((item) => item?.path && mediaKindForPath(item.path) === 'audio' && !isLyricsPath(item.path) && fs.existsSync(item.path))
-    .map((item) => ({ ...item, matchScore: externalAudioNameScore(item.path, tracker.displayName) }))
-    .filter((item) => item.matchScore > 0)
-    .sort((left, right) => right.matchScore - left.matchScore || Number(right.modifiedAt || 0) - Number(left.modifiedAt || 0));
-}
-
-function stopMediaExternalAudioMonitorIfIdle() {
-  if (mediaExternalAudioTrackers.size || !mediaExternalAudioMonitorTimer) return;
-  clearInterval(mediaExternalAudioMonitorTimer);
-  mediaExternalAudioMonitorTimer = null;
-}
-
-async function importExternalAudioTracker(tracker, sourcePath) {
-  const directories = mediaDirectories();
-  const root = tracker.location === 'favorites' ? directories.favoritePath : directories.downloadPath;
-  const managedSource = path.resolve(sourcePath) === path.resolve(root) || isPathInside(sourcePath, root);
-  let destination = sourcePath;
-  if (!managedSource) {
-    const targetDirectory = mediaCollectionDirectory(root, 'audio', tracker.collection || '');
-    await fs.promises.mkdir(targetDirectory, { recursive: true });
-    destination = uniqueMediaDownloadPath(targetDirectory, sanitizeDownloadFilename(path.basename(sourcePath)));
-    await fs.promises.copyFile(sourcePath, destination);
-  }
-  const stat = await fs.promises.stat(destination);
-  const completedTask = {
-    id: tracker.id,
-    name: path.basename(destination),
-    path: destination,
-    location: tracker.location,
-    status: 'completed',
-    receivedBytes: Number(stat.size || 0),
-    totalBytes: Number(stat.size || 0),
-    percent: 100,
-    updatedAt: Date.now(),
-  };
-  rememberCompletedMediaDownload(completedTask);
-  notifyMediaDownloadProgress(completedTask);
-  notifyMediaDownloadsChanged({ status: 'completed', path: destination });
-  showMediaDownloadNotification({
-    status: 'completed',
-    name: completedTask.name,
-    filePath: destination,
-    favorite: tracker.location === 'favorites',
-  });
-}
-
-async function pollMediaExternalAudioTrackers() {
-  if (mediaExternalAudioMonitorBusy || !mediaExternalAudioTrackers.size || isQuitting) return;
-  mediaExternalAudioMonitorBusy = true;
-  try {
-    for (const tracker of [...mediaExternalAudioTrackers.values()]) {
-      if (Date.now() - tracker.startedAt >= MEDIA_EXTERNAL_AUDIO_TIMEOUT_MS) {
-        mediaExternalAudioTrackers.delete(tracker.id);
-        notifyMediaDownloadProgress({ ...tracker.task, status: 'error', updatedAt: Date.now() });
-        showMediaDownloadNotification({ status: 'error', name: tracker.task.name });
-        continue;
-      }
-      let candidates = [];
-      try { candidates = await searchExternalAudioCandidates(tracker); } catch (error) {
-        runtimeLog(`external audio detection failed: ${error?.message || error}`);
-      }
-      for (const candidate of candidates) {
-        const key = path.resolve(candidate.path).toLowerCase();
-        if (tracker.baseline.has(key) || Number(candidate.modifiedAt || 0) < tracker.startedAt - 5000) continue;
-        let stat;
-        try { stat = await fs.promises.stat(candidate.path); } catch { continue; }
-        if (!stat.isFile() || stat.size <= 0) continue;
-        const previous = tracker.candidates.get(key);
-        const stableCount = previous?.size === stat.size ? Number(previous.stableCount || 0) + 1 : 0;
-        tracker.candidates.set(key, { size: stat.size, stableCount });
-        if (stableCount < 1) continue;
-        try {
-          await importExternalAudioTracker(tracker, candidate.path);
-          mediaExternalAudioTrackers.delete(tracker.id);
-        } catch (error) {
-          runtimeLog(`external audio import failed: ${error?.message || error}`);
-          notifyMediaDownloadProgress({ ...tracker.task, status: 'error', updatedAt: Date.now() });
-          mediaExternalAudioTrackers.delete(tracker.id);
-        }
-        break;
-      }
-    }
-  } finally {
-    mediaExternalAudioMonitorBusy = false;
-    stopMediaExternalAudioMonitorIfIdle();
-  }
-}
-
-async function startMediaExternalAudioTracker(displayName, downloadTarget = 'download', collection = '', providerLabel = '云盘客户端') {
-  if (!['win32', 'darwin'].includes(process.platform)) return null;
-  const id = `external-media-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-  const tracker = {
-    id,
-    displayName: String(displayName || '').trim(),
-    providerLabel: String(providerLabel || '云盘客户端').trim().slice(0, 40),
-    query: externalAudioSearchQuery(displayName),
-    location: downloadTarget === 'favorite' ? 'favorites' : 'downloads',
-    collection: String(collection || '').trim(),
-    startedAt: Date.now(),
-    baseline: new Set(),
-    candidates: new Map(),
-  };
-  try {
-    const baseline = await searchExternalAudioCandidates(tracker);
-    tracker.baseline = new Set(baseline.map((item) => path.resolve(item.path).toLowerCase()));
-  } catch (error) {
-    runtimeLog(`external audio baseline failed: ${error?.message || error}`);
-  }
-  tracker.task = {
-    id,
-    name: `${tracker.displayName || '高清音质'}（等待${tracker.providerLabel}下载）`,
-    path: '',
-    location: tracker.location,
-    status: 'external',
-    receivedBytes: 0,
-    totalBytes: 0,
-    percent: 0,
-    updatedAt: Date.now(),
-  };
-  mediaExternalAudioTrackers.set(id, tracker);
-  notifyMediaDownloadProgress(tracker.task);
-  if (!mediaExternalAudioMonitorTimer) {
-    mediaExternalAudioMonitorTimer = setInterval(pollMediaExternalAudioTrackers, 2500);
-    mediaExternalAudioMonitorTimer.unref?.();
-  }
-  return tracker;
-}
-
 function notifyMainSuspend() {
   if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
   mainWindow.webContents.send('main:suspend');
@@ -1037,7 +881,6 @@ function notifyStickyWindowsDataRefresh() {
       continue;
     }
     win.webContents.send('native-data-refresh');
-    if (win === prewarmedStickyDraftWindow) prewarmedStickyDraftRevision = dataRevision;
   }
 }
 
@@ -1079,8 +922,11 @@ function notifyStickyPinState() {
 function hideMainToTray() {
   notifyMainSuspend();
   hideQuickWindow();
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
   createTray();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (process.platform === 'win32' && !tray) { mainWindow.minimize(); return; }
+    mainWindow.hide();
+  }
 }
 
 function sleep(ms) {
@@ -1548,7 +1394,7 @@ function protectUserDataOnStartup() {
   if (startupDataProtectionComplete) return;
   startupDataProtectionComplete = true;
   const primaryFile = userDataFile();
-  const primaryResolved = path.resolve(primaryFile).toLocaleLowerCase('en-US');
+  const primaryResolved = physicalKey(path.dirname(primaryFile));
   const candidates = [...new Set(candidateUserDataFiles().map((file) => path.resolve(file)))];
   const currentRaw = readDataJson(primaryFile, null);
   const migrationState = readJson(startupMigrationStateFile(), { version: 1, files: {} });
@@ -1556,9 +1402,9 @@ function protectUserDataOnStartup() {
   const pendingCandidates = [];
   for (const file of candidates) {
     const key = file.toLocaleLowerCase('en-US');
-    if (key === primaryResolved) continue;
+    if (physicalKey(path.dirname(file)) === primaryResolved) continue;
     const fingerprint = startupMigrationFingerprint(file);
-    if (!fingerprint || migratedFiles[key] === fingerprint) continue;
+    if (!fingerprint || (currentRaw && migratedFiles[key] === fingerprint)) continue;
     const incoming = readDataJson(file, null);
     if (!incoming || typeof incoming !== 'object') continue;
     pendingCandidates.push({ file, key, fingerprint, incoming });
@@ -1575,7 +1421,7 @@ function protectUserDataOnStartup() {
   }
   if (!currentRaw || changed) {
     merged = applyRecordsJournal(merged);
-    saveData(merged, { skipLocalizeAssets: true, sync: true, clone: false });
+    saveData(merged, { skipLocalizeAssets: true, sync: true, clone: false, preserveRecords: true });
   }
   if (pendingCandidates.length) {
     writeJson(startupMigrationStateFile(), { version: 1, files: migratedFiles });
@@ -2151,6 +1997,10 @@ function startQuickOutsideCloseWatcher() {
 }
 
 function createQuickWindow() {
+  quickRecordFeed = createQuickRecordFeed();
+  quickWindowDataDirty = false;
+  quickWindowNeedsSnapshot = false;
+  quickWindowRevision = dataRevision;
   quickWindow = new BrowserWindow({
     ...quickWindowPlatformOptions(),
     width: 460,
@@ -2198,15 +2048,18 @@ function createQuickWindow() {
   quickWindow.on('closed', () => {
     stopQuickOutsideCloseWatcher();
     quickWindowMoveSession = null;
-    if (quickWindowWarmRefreshTimer) clearTimeout(quickWindowWarmRefreshTimer);
-    quickWindowWarmRefreshTimer = null;
+    quickRecordFeed = createQuickRecordFeed();
     quickWindowFocusedOnce = false;
     quickWindow = null;
     scheduleQuickWindowPrewarm(240);
   });
-  loadAppHtml(quickWindow, 'quick.html').then(() => {
-    quickWindowRevision = dataRevision;
+  const panel = quickWindow;
+  panel.webContents.on('did-finish-load', () => {
+    if (panel !== quickWindow || !isQuickWindowUsable()) return;
+    sendQuickWindow('quick:hotkey', hotkeyParts());
+    if (panel.isVisible()) flushQuickWindowRefresh();
   });
+  loadAppHtml(panel, 'quick.html');
 }
 
 function setQuickEditorMode(enabled) {
@@ -2255,22 +2108,10 @@ function showQuickWindow(targetHwnd = '') {
   const x = Math.min(Math.max(point.x - Math.round(width / 2), bounds.x + 8), bounds.x + bounds.width - width - 8);
   const y = Math.min(Math.max(point.y - 80, bounds.y + 8), bounds.y + bounds.height - height - 8);
   quickWindow.setBounds({ x, y, width, height });
+  if (!quickWindow.webContents.isLoading()) flushQuickWindowRefresh();
   showQuickWindowPlatform(quickWindow);
   sendQuickWindow('quick:hotkey', hotkeyParts());
-  if (quickWindow.webContents.isLoading()) {
-    quickWindow.webContents.once('did-finish-load', () => {
-      sendQuickWindow('quick:hotkey', hotkeyParts());
-      sendQuickWindow('quick:refresh');
-      quickWindowRevision = dataRevision;
-      quickWindowDataDirty = false;
-    });
-  } else if (quickWindowDataDirty || quickWindowRevision !== dataRevision) {
-    sendQuickWindow('quick:refresh');
-    quickWindowRevision = dataRevision;
-    quickWindowDataDirty = false;
-  }
   if (quickWindow && !quickWindow.isDestroyed() && quickWindow.isVisible()) {
-    if (process.platform !== 'darwin') quickWindow.focus();
     setTimeout(startQuickOutsideCloseWatcher, 360);
   }
 }
@@ -2556,23 +2397,21 @@ function createStickyNoteWindow({ noteId = '', editNew = false, source = '', pre
     existing.focus();
     return existing;
   }
-  if (editNew && !noteId && !prewarm && prewarmedStickyDraftWindow && !prewarmedStickyDraftWindow.isDestroyed()) {
+  if (editNew && !noteId && source === 'sticky' && !prewarm && prewarmedStickyDraftWindow && !prewarmedStickyDraftWindow.isDestroyed()) {
     const win = prewarmedStickyDraftWindow;
     prewarmedStickyDraftWindow = null;
     const bounds = stickyInitialBoundsForSize({ width: 360, height: 360 });
     win.setBounds(bounds, false);
     const showDraft = () => {
       if (win.isDestroyed()) return;
-      if (win.webContents.isLoading()) {
-        win.once('ready-to-show', showDraft);
-        return;
-      }
       win.showInactive();
       win.moveTop();
       win.focus();
+      scheduleStickyDraftPrewarm(90);
     };
-    showDraft();
-    scheduleStickyDraftPrewarm(20);
+    // ready-to-show may have fired already. DOM readiness is enough to type.
+    if (win.webContents.isLoadingMainFrame()) win.webContents.once('did-finish-load', showDraft);
+    else showDraft();
     return win;
   }
   const point = screen.getCursorScreenPoint();
@@ -2622,10 +2461,11 @@ function createStickyNoteWindow({ noteId = '', editNew = false, source = '', pre
   if (editNew) stickyDraftWindows.add(win);
   if (prewarm) {
     prewarmedStickyDraftWindow = win;
-    prewarmedStickyDraftRevision = dataRevision;
   }
-  if (noteId) stickyNoteWindows.set(noteId, win);
-  notifyStickyPinState();
+  if (noteId) {
+    stickyNoteWindows.set(noteId, win);
+    notifyStickyPinState();
+  }
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   attachPageDiagnostics(win, prewarm ? 'sticky-prewarm' : 'sticky');
   win.webContents.on('will-navigate', (event, url) => {
@@ -2634,7 +2474,6 @@ function createStickyNoteWindow({ noteId = '', editNew = false, source = '', pre
   win.on('closed', () => {
     if (prewarmedStickyDraftWindow === win) {
       prewarmedStickyDraftWindow = null;
-      prewarmedStickyDraftRevision = -1;
     }
     stickyWindows.delete(win);
     stickyDraftWindows.delete(win);
@@ -2642,10 +2481,12 @@ function createStickyNoteWindow({ noteId = '', editNew = false, source = '', pre
     stickyResizeSessions.delete(webContentsId);
     stickyAspectRatios.delete(webContentsId);
     for (const [id, stickyWindow] of stickyNoteWindows) {
-      if (stickyWindow === win) stickyNoteWindows.delete(id);
+      if (stickyWindow !== win) continue;
+      stickyNoteWindows.delete(id);
+      notifyStickyPinState();
+      break;
     }
-    notifyStickyPinState();
-    scheduleStickyDraftPrewarm(120);
+    if (!prewarmedStickyDraftWindow && !stickyDraftPrewarmTimer) scheduleStickyDraftPrewarm(120);
   });
   loadAppHtml(win, 'sticky.html', {
     query: { id: noteId || '', edit: editNew ? '1' : '0', source: editNew ? (source || 'sticky') : noteSource },
@@ -2656,6 +2497,7 @@ function createStickyNoteWindow({ noteId = '', editNew = false, source = '', pre
     win.show();
     win.moveTop();
     win.focus();
+    if (editNew && !noteId) scheduleStickyDraftPrewarm(90);
   });
   return win;
 }
@@ -2674,7 +2516,17 @@ function focusStickyWindowByWebContents(webContents) {
 }
 
 function createWindow() {
+  mainRecordFeed = createQuickRecordFeed();
   mainWindow = createApplicationWindow({
+    skipTaskbar: false,
+    minimizable: true,
+    windowsAppDetails: process.platform === 'win32' ? {
+      appId: WINDOWS_APP_ID,
+      ...(app.isPackaged ? {
+        appIconPath: startupExecutablePath(), appIconIndex: 0,
+        relaunchCommand: '"' + startupExecutablePath() + '"', relaunchDisplayName: '玄念',
+      } : {}),
+    } : null,
     width: 1180,
     height: 780,
     minWidth: MAIN_WINDOW_MIN_WIDTH,
@@ -2725,9 +2577,14 @@ function createWindow() {
     event.preventDefault();
     hideMainToTray();
   });
-  mainWindow.on('minimize', () => {
-    notifyMainSuspend();
-  });
+  mainWindow.on('minimize', notifyMainSuspend);
+  if (process.platform === 'win32') {
+    const showInTaskbar = () => {
+      if (!mainWindow.isDestroyed()) mainWindow.setSkipTaskbar(false);
+    };
+    mainWindow.on('restore', showInTaskbar);
+    mainWindow.on('show', showInTaskbar);
+  }
   mainWindow.on('closed', () => {
     mainWindowResizeSession = null;
     destroyMediaPortalView({ notify: false });
@@ -2750,66 +2607,23 @@ function mediaDirectories() {
   return { downloadPath, favoritePath };
 }
 
-function sanitizeMediaDownloadHistory(items = []) {
-  return (Array.isArray(items) ? items : [])
-    .filter((item) => item && item.id && item.status === 'completed')
-    .map((item) => ({
-      id: String(item.id).slice(0, 160),
-      name: String(item.name || '下载任务').slice(0, 260),
-      path: String(item.path || '').slice(0, 4096),
-      location: item.location === 'favorites' ? 'favorites' : 'downloads',
-      status: 'completed',
-      receivedBytes: Math.max(0, Number(item.receivedBytes || 0)),
-      totalBytes: Math.max(0, Number(item.totalBytes || 0)),
-      percent: 100,
-      updatedAt: Math.max(0, Number(item.updatedAt || 0)),
-    }))
-    .sort((left, right) => right.updatedAt - left.updatedAt);
-}
-
-function mediaDownloadHistoryFile() {
-  return path.join(app.getPath('userData'), MEDIA_DOWNLOAD_HISTORY_FILE);
-}
-
-function loadMediaDownloadHistory() {
-  const payload = readJsonWithRecoverySync(mediaDownloadHistoryFile(), { version: 1, items: [] });
-  return sanitizeMediaDownloadHistory(payload?.items);
+let mediaDownloadStore;
+function mediaDownloads() {
+  return mediaDownloadStore ||= createMediaDownloads(
+    path.join(app.getPath('userData'), MEDIA_DOWNLOAD_HISTORY_FILE),
+    error => runtimeLog('download index upgrade failed: ' + error.message),
+  );
 }
 
 function rememberCompletedMediaDownload(task) {
-  try {
-    const items = sanitizeMediaDownloadHistory([
-      task,
-      ...loadMediaDownloadHistory().filter((item) => item.id !== task.id),
-    ]);
-    writeJsonAtomicSync(mediaDownloadHistoryFile(), JSON.stringify({ version: 1, items }));
-    return items;
-  } catch (error) {
-    runtimeLog(`media download history persistence failed: ${error?.stack || error}`);
-    return [];
-  }
-}
-
-function forgetCompletedMediaDownload(taskId) {
-  const id = String(taskId || '').trim();
-  if (!id) return [];
-  try {
-    const items = loadMediaDownloadHistory().filter((item) => item.id !== id);
-    writeJsonAtomicSync(mediaDownloadHistoryFile(), JSON.stringify({ version: 1, items }));
-    return items;
-  } catch (error) {
-    runtimeLog(`media download history removal failed: ${error?.stack || error}`);
-    return null;
-  }
+  try { mediaDownloads().record(task); }
+  catch (error) { runtimeLog('media download history persistence failed: ' + error.message); }
 }
 
 function clearCompletedMediaDownloadHistory() {
-  try {
-    const cleared = loadMediaDownloadHistory().length;
-    writeJsonAtomicSync(mediaDownloadHistoryFile(), JSON.stringify({ version: 1, items: [] }));
-    return { ok: true, cleared };
-  } catch (error) {
-    runtimeLog(`media download history clear failed: ${error?.stack || error}`);
+  try { return mediaDownloads().clearHistory(); }
+  catch (error) {
+    runtimeLog('media download history clear failed: ' + error.message);
     return { ok: false, cleared: 0, reason: '下载记录清除失败' };
   }
 }
@@ -2913,11 +2727,7 @@ function showMediaDownloadNotification({ status, name, filePath = '', favorite =
     notification.once('close', release);
     notification.once('failed', release);
     notification.on('click', () => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.show();
-        mainWindow.focus();
-      }
+      showMainWindow();
       if (completed && filePath && fs.existsSync(filePath)) shell.showItemInFolder(filePath);
     });
     notification.show();
@@ -5445,7 +5255,7 @@ async function saveMediaPreviewCoverToLibrary(parsed, downloadTarget = 'download
     const rootPath = favoriteDownload ? directories.favoritePath : directories.downloadPath;
     const cleanTitle = sanitizeMediaVideoTitle(parsed.title, parsed.sourceUrl);
     const filename = sanitizeDownloadFilename(`${cleanTitle || '视频'}-封面.png`, 'image/png');
-    const downloadPath = mediaCollectionDirectory(rootPath, 'video', String(collection || '').trim());
+    const downloadPath = mediaCollectionDirectory(rootPath, 'image', String(collection || '').trim());
     fs.mkdirSync(downloadPath, { recursive: true });
     const destination = uniqueMediaDownloadPath(downloadPath, filename);
     const taskId = `media-cover-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
@@ -5879,12 +5689,6 @@ async function openHighQualityMusic(query = '', downloadTarget = 'download', col
     } catch {}
   }
   const searchUrl = highQualityMusicSearchUrl(value);
-  const startTracker = (providerLabel) => {
-    setImmediate(() => {
-      startMediaExternalAudioTracker(value, downloadTarget, collection, providerLabel)
-        .catch((error) => runtimeLog(`external audio tracker start failed: ${error?.message || error}`));
-    });
-  };
   clipboard.writeText(value);
   if (client?.id === 'quark' && client.executablePath) {
     const launched = await new Promise((resolve) => {
@@ -5913,26 +5717,24 @@ async function openHighQualityMusic(query = '', downloadTarget = 'download', col
       setTimeout(() => finish({ ok: false, error: new Error('夸克启动超时') }), 2500).unref?.();
     });
     if (launched.ok) {
-      startTracker(client.label);
       return {
         ok: true,
         target: client.id,
         label: client.label,
         taskId: '',
-        message: '已复制歌曲名称并在夸克中搜索高清资源；请选择可用资源后确认下载，玄念会在后台检测完成的音频',
+        message: '已在夸克中搜索，外部下载的文件请在夸克中查看',
       };
     }
     runtimeLog('open high quality music client failed: ' + (launched.error?.message || launched.error || 'unknown'));
   }
   try {
     await shell.openExternal(searchUrl);
-    startTracker('浏览器');
     return {
       ok: true,
       target: 'web',
       label: '高清资源搜索页',
       taskId: '',
-      message: '已复制歌曲名称并打开高清资源搜索页；未能识别夸克客户端时会使用默认浏览器',
+      message: '已打开高清资源搜索页，外部下载的文件请在浏览器中查看',
     };
   } catch (error) {
     runtimeLog('open high quality music search failed: ' + (error?.message || error));
@@ -7057,7 +6859,7 @@ function dataPersistenceTargets(data) {
   const primaryFile = userDataFile();
   const storageFile = storageFileForData(data);
   const targets = [primaryFile];
-  if (path.resolve(storageFile).toLocaleLowerCase('en-US') !== path.resolve(primaryFile).toLocaleLowerCase('en-US')) {
+  if (storageFile !== primaryFile && physicalKey(path.dirname(storageFile)) !== physicalKey(path.dirname(primaryFile))) {
     targets.push(storageFile);
   }
   return targets;
@@ -7104,7 +6906,7 @@ function saveDataWithPersistence(data, options = {}) {
   base.noteProjects = repairedNotes.projects;
   base.notes = repairedNotes.items;
   const persistent = options.skipLocalizeAssets ? base : localizePersistentContent(base);
-  const next = pruneSavedData(persistent);
+  const next = options.preserveRecords ? persistent : pruneSavedData(persistent);
   const serialized = JSON.stringify(next);
   const targets = dataPersistenceTargets(next);
   lastPreparedDataWrite = { targets, serialized };
@@ -7142,11 +6944,13 @@ async function flushDataWrites(timeoutMs = 5000) {
     ]);
   } catch (error) {
     runtimeLog(`data flush fallback: ${error?.stack || error}`);
-    const pendingWrites = [lastPreparedDataWrite, lastPreparedRecordsWrite].filter(Boolean);
-    if (!pendingWrites.length) throw error;
-    for (const write of pendingWrites) {
-      for (const target of write.targets) writeJsonAtomicSync(target, write.serialized);
-    }
+    // A timed out writer can still rename an older file over a synchronous
+    // fallback. Leave the app open until all outstanding writes have settled.
+    if (dataWriter.running || recordsWriter.running) throw error;
+    const retry = [[dataWriter, lastPreparedDataWrite], [recordsWriter, lastPreparedRecordsWrite]]
+      .filter(([writer, write]) => writer.hasPending() && write);
+    if (!retry.length) throw error;
+    await Promise.all(retry.map(([writer, write]) => writer.enqueue(write.targets, write.serialized)));
   } finally {
     clearTimeout(timeout);
   }
@@ -7154,36 +6958,42 @@ async function flushDataWrites(timeoutMs = 5000) {
 
 function broadcastDataRefresh(data = null, options = {}) {
   dataRevision += 1;
-  const next = data || loadData({ clone: false });
+  // A queued durable write may finish after a newer capture.
+  const next = dataCache || data || loadData({ clone: false });
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed() && mainWindow.isVisible() && mainWindow.webContents !== options.excludeSender) {
-    if (options.recordsOnly) mainWindow.webContents.send('native-clipboard-records', next.records);
+    if (options.recordsOnly) mainWindow.webContents.send('native-clipboard-records', mainRecordFeed.read(next.records));
     else mainWindow.webContents.send('native-data-refresh');
   }
-  scheduleQuickWindowWarmRefresh(next, options);
+  scheduleQuickWindowWarmRefresh(options);
   if (!options.recordsOnly && options.notifySticky !== false) notifyStickyWindowsDataRefresh();
 }
 
-function scheduleQuickWindowWarmRefresh(data, options = {}) {
+function flushQuickWindowRefresh() {
+  if (!quickWindowDataDirty && quickWindowRevision === dataRevision) return;
+  // A burst while hidden costs one diff at show time, with no hidden DOM work.
+  const sent = quickWindowNeedsSnapshot
+    ? sendQuickWindow('quick:refresh')
+    : sendQuickWindow('quick:records', quickRecordFeed.read(loadData({ clone: false }).records));
+  if (!sent) {
+    quickWindowNeedsSnapshot = true;
+    quickWindowDataDirty = true;
+    return;
+  }
+  quickWindowRevision = dataRevision;
+  quickWindowNeedsSnapshot = false;
+  quickWindowDataDirty = false;
+}
+
+function scheduleQuickWindowWarmRefresh(options = {}) {
   if (!isQuickWindowUsable()) return;
   if (quickWindow.webContents === options.excludeSender) {
     quickWindowRevision = dataRevision;
     return;
   }
-  if (quickWindow.webContents.isLoading()) {
-    quickWindowDataDirty = true;
-    return;
-  }
-  if (!quickWindow.isVisible()) {
-    clearTimeout(quickWindowWarmRefreshTimer);
-    quickWindowWarmRefreshTimer = null;
-    quickWindowDataDirty = true;
-    return;
-  }
-  if (options.recordsOnly) sendQuickWindow('native-clipboard-records', data.records || []);
-  else sendQuickWindow('quick:refresh');
-  quickWindowRevision = dataRevision;
-  quickWindowDataDirty = false;
-  quickWindowWarmRefreshTimer = null;
+  quickWindowDataDirty = true;
+  if (!options.recordsOnly) quickWindowNeedsSnapshot = true;
+  if (quickWindow.webContents.isLoading() || !quickWindow.isVisible()) return;
+  flushQuickWindowRefresh();
 }
 
 function stopClipboardWatcher() {
@@ -7203,7 +7013,12 @@ function startClipboardPollingTimers({ nativeBackstop = false } = {}) {
   pollFileClipboard();
   if (!nativeBackstop) pollImageClipboard();
   clipboardTimer = setInterval(() => {
-    captureClipboardToData(readFastClipboardPayload()).catch(() => {});
+    // Files and images have their own watchers. Passing null here requests
+    // a full rescan and can replay the clipboard from the previous session.
+    const payload = readFastClipboardPayload();
+    if (payload && (payload.type !== 'text' || payload.text)) {
+      captureClipboardToData(payload).catch(() => {});
+    }
   }, nativeBackstop ? 5000 : 1000);
   fileClipboardTimer = setInterval(pollFileClipboard, nativeBackstop ? 12000 : 2500);
   imageClipboardTimer = setInterval(pollImageClipboard, nativeBackstop ? 15000 : 3500);
@@ -8228,15 +8043,18 @@ function clipboardRecordFromPayload(payload) {
 }
 
 function clipboardDigestFromPayload(payload) {
+  if (!payload) return '';
   if (payload?.type === 'files' && payload.files?.length) {
     const files = normalizeExistingFilePaths(payload.files);
     if (!files.length) return '';
     const effect = payload.action || 'copy';
-    const imageDigestPrefix = files.every(isImageFile) ? 'image-file' : 'file';
+    const images = files.every(isImageFile);
+    // Same canonical key as normalizeClipboardRecord for cached image files.
+    const imageHash = images ? files.map(imageHashFromFile).filter(Boolean).join('|') : '';
+    if (imageHash) return 'image:' + imageHash;
     const text = String(payload.text || '').trim();
     const textDigestPart = text ? `:text:${crypto.createHash('sha256').update(text).digest('hex')}` : '';
-    const baseDigest = `${imageDigestPrefix}:${effect}:${files.join('|')}${textDigestPart}`;
-    return payload.sequence ? `${baseDigest}:seq:${payload.sequence}` : baseDigest;
+    return `${images ? 'image-file' : 'file'}:${effect}:${files.join('|')}${images ? ':' : ''}${textDigestPart}`;
   }
   if (payload?.type === 'image') {
     const hash = payload.imageHash || payload.hash || (payload.buffer ? imageHashFromBuffer(Buffer.isBuffer(payload.buffer) ? payload.buffer : Buffer.from(payload.buffer)) : '');
@@ -8246,16 +8064,18 @@ function clipboardDigestFromPayload(payload) {
     if (payload.dataUrl) return `image:${crypto.createHash('sha256').update(String(payload.dataUrl)).digest('hex')}${textDigestPart}`;
     return '';
   }
-  const text = String(payload?.text || clipboard.readText() || '').trim();
-  return text ? `text:${crypto.createHash('sha256').update(text).digest('hex')}` : '';
+  return textDigestForContent(payload.text);
 }
 
-async function seedCurrentClipboardDigest() {
-  const payload = await readClipboardPayload();
+function seedClipboardDigest(payload) {
   const digest = clipboardDigestFromPayload(payload);
   if (!digest) return;
   lastClipboardDigest = digest;
   rememberDigest(digest);
+  if (payload.sequence) {
+    lastCapturedClipboardSequence = Number(payload.sequence);
+    rememberClipboardSequence(lastCapturedClipboardSequence);
+  }
 }
 
 function sendDataChanged(data) {
@@ -8458,7 +8278,9 @@ async function captureClipboardToData(payload = null, options = {}) {
       return false;
     }
     if (isSelfClipboardDigest(baseDigest) || isSelfClipboardDigest(digest)) return false;
-    if (!sequence && digest === lastClipboardDigest) return false;
+    // The native event includes a sequence, while the polling backstop
+    // only knows the content. A real new sequence still counts as a copy.
+    if (!sequence && baseDigest === lastClipboardDigest.replace(/:seq:\d+$/i, '')) return false;
     const data = loadMutableData();
     lastClipboardDigest = digest;
     if (sequence) {
@@ -8578,6 +8400,9 @@ function startNativeClipboardWatcher() {
 function startClipboardWatcher() {
   stopClipboardWatcher();
   if (startNativeClipboardWatcher()) {
+    // READY covers sequence-bearing snapshots. Seed the plain text / HTML
+    // backstop too, without inserting the clipboard left over at launch.
+    try { seedClipboardDigest(readFastClipboardPayload()); } catch {}
     setTimeout(() => {
       if (clipboardWatcherProcess && !isQuitting) startClipboardPollingTimers({ nativeBackstop: true });
     }, 500);
@@ -8591,7 +8416,8 @@ function startClipboardWatcher() {
     return;
   }
   runtimeLog('using fallback clipboard polling');
-  seedCurrentClipboardDigest()
+  readClipboardPayload()
+    .then(seedClipboardDigest)
     .catch(() => {})
     .finally(() => {
       startClipboardPollingTimers();
@@ -8906,19 +8732,32 @@ async function captureScreenSelection() {
 }
 
 if (gotSingleInstanceLock) {
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   runtimeLog(`app ready platform=${process.platform} arch=${process.arch} packaged=${app.isPackaged} appPath=${app.getAppPath()} resources=${process.resourcesPath || ''}`);
-  // Keep the runtime identity identical to package.json build.appId. Windows
-  // uses this value to associate the running window with the installed
-  // shortcut; a mismatched identity falls back to Electron's default icon.
-  app.setAppUserModelId('app.xuannian.desktop');
   Menu.setApplicationMenu(null);
   if (app.isPackaged && ['darwin', 'win32'].includes(process.platform)) {
     try { applyOpenAtLogin(readOpenAtLogin()); } catch (error) {
       runtimeLog(`login item setup failed: ${error.message}`);
     }
   }
-  protectUserDataOnStartup();
+  try {
+    if (app.isPackaged) {
+      const profile = app.getPath('userData');
+      await prepareUpgradeCheckpoint({
+        profile,
+        vault: path.join(profile, 'upgrade-checkpoints'),
+        version: app.getVersion(),
+        includeAssets: process.platform !== 'win32' || !!process.env.PORTABLE_EXECUTABLE_FILE,
+      });
+    }
+    protectUserDataOnStartup();
+  } catch (error) {
+    startupDataProtectionComplete = false;
+    runtimeLog('profile preflight failed: ' + error.message);
+    dialog.showErrorBox('玄念已暂停启动', '原资料或升级备份未通过校验。请确认存储目录可用、磁盘空间充足，再重新打开玄念。\n' + error.message);
+    app.quit();
+    return;
+  }
   cleanupMediaPreviewCache();
   createWindow();
   createTray();
@@ -8945,11 +8784,19 @@ app.on('before-quit', (event) => {
   stopClipboardWatcher();
   if (quitFlushInProgress) return;
   quitFlushInProgress = true;
-  flushDataWrites()
-    .catch((error) => runtimeLog(`data flush before quit failed: ${error?.stack || error}`))
-    .finally(() => {
+  flushDataWrites(15000)
+    .then(() => {
+      if (dataWriter.hasPending() || recordsWriter.hasPending()) throw Error('资料仍在保存');
       quitAfterDataFlush = true;
       app.quit();
+    })
+    .catch(error => {
+      runtimeLog('data flush before quit failed: ' + error.message);
+      quitFlushInProgress = false;
+      isQuitting = false;
+      startClipboardWatcher();
+      showMainWindow();
+      dialog.showErrorBox('玄念暂未退出', '有资料尚未保存，请检查存储目录和磁盘空间后重试。');
     });
 });
 
@@ -8964,12 +8811,6 @@ app.on('will-quit', () => {
   stopMouseHotkeyHook();
   stopNativeHotkeyHook();
   stopClipboardWatcher();
-  if (mediaExternalAudioMonitorTimer) {
-    clearInterval(mediaExternalAudioMonitorTimer);
-    mediaExternalAudioMonitorTimer = null;
-  }
-  mediaExternalAudioTrackers.clear();
-  mediaExternalSearchService?.shutdown();
   fileSearchService?.shutdown();
   destroyVideoThumbnailWindow();
   if (tray) {
@@ -8978,7 +8819,35 @@ app.on('will-quit', () => {
   }
 });
 
-ipcMain.handle('data:load', () => loadData({ clone: false }));
+ipcMain.handle('data:load', (event) => {
+  const data = loadData({ clone: false });
+  if (event?.sender && event.sender === mainWindow?.webContents) mainRecordFeed.prime(data.records);
+  return data;
+});
+ipcMain.handle('quick:snapshot', (event, version, firstPageSize) => {
+  if (!isQuickWindowUsable() || quickWindow.webContents !== event.sender) return null;
+  const data = loadData({ clone: false });
+  const meta = {
+    noteProjects: data.noteProjects, stickyProjects: data.stickyProjects, settings: data.settings,
+    pinnedIds: pinnedStickyNoteIds(),
+    stickyNotes: (data.stickyNotes || []).map(({ id, sourceRecordId }) => ({ id, sourceRecordId })),
+  };
+  // When an unprepared window is already visible, let users copy the first
+  // rows while the rest of the history crosses IPC. Never save this page.
+  const limit = Math.min(24, Number(firstPageSize) || 0);
+  if (!version && limit > 0 && quickWindow.isVisible() && data.records.length > limit) {
+    return { ...meta, initialRecords: data.records.slice(0, limit) };
+  }
+  const records = quickRecordFeed.read(data.records, Number(version || 0));
+  quickWindowRevision = dataRevision;
+  quickWindowDataDirty = false;
+  quickWindowNeedsSnapshot = false;
+  return { ...meta, records, notes: data.notes };
+});
+ipcMain.handle('sticky:draftContext', () => {
+  const data = loadData({ clone: false });
+  return { settings: data.settings, projects: data.noteProjects.map(({ id, name }) => ({ id, name })) };
+});
 ipcMain.handle('notes:reorder', async (event, projectId, orderedIds) => {
   const data = loadData({ clone: false });
   if (!Array.isArray(orderedIds) || !orderedIds.length) return data.notes;
@@ -9008,32 +8877,23 @@ ipcMain.handle('media:resolveVideoProvider', (_event, value) => {
 ipcMain.handle('media:musicSearchUrl', (_event, keyword) => musicSearchUrl(keyword));
 ipcMain.handle('media:getConfig', () => ({
   ...mediaDirectories(),
-  downloadHistory: loadMediaDownloadHistory(),
+  downloadHistory: mediaDownloads().history(),
 }));
 ipcMain.handle('media:listLocal', async (_event, options = {}) => {
   const directories = mediaDirectories();
   const listOptions = { force: options?.force === true };
-  const [items, downloadCollections, favoriteCollections] = await Promise.all([
-    listMediaFiles(directories.downloadPath, directories.favoritePath, listOptions),
-    listMediaCollections(directories.downloadPath, listOptions),
+  const [verified, favoriteCollections] = await Promise.all([
+    mediaDownloads().list(listOptions),
     listMediaCollections(directories.favoritePath, listOptions),
   ]);
+  const items = await listMediaFiles(verified, directories.favoritePath, listOptions);
   return {
     ok: true,
     ...directories,
     items,
-    collections: { downloads: downloadCollections, favorites: favoriteCollections },
+    availableTaskIds: verified.map(item => item.taskId),
+    collections: { downloads: { audio: [], video: [], image: [] }, favorites: favoriteCollections },
   };
-});
-ipcMain.handle('media:localPlaybackUrl', async (_event, filePath) => {
-  const value = String(filePath || '').trim();
-  if (!value || !path.isAbsolute(value) || mediaKindForPath(value) !== 'audio' || isLyricsPath(value)) return '';
-  try {
-    const stat = await fs.promises.stat(value);
-    return stat.isFile() ? pathToFileURL(value).href : '';
-  } catch {
-    return '';
-  }
 });
 ipcMain.handle('media:favoriteLocal', async (_event, filePath, collection = '') => {
   const { favoritePath } = mediaDirectories();
@@ -9085,15 +8945,22 @@ ipcMain.handle('media:moveLocal', async (_event, filePath, location, collection 
   if (result.ok) invalidateMediaListCache();
   return result;
 });
+function canDeleteLocalMedia(value, location, root) {
+  if (!value || !path.isAbsolute(value) || !mediaKindForPath(value)) return false;
+  if (location !== 'favorites') return mediaDownloads().isCurrent(value);
+  return isPathInside(value, root) && fs.existsSync(value);
+}
+
 ipcMain.handle('media:deleteLocal', async (_event, filePath, location) => {
   const directories = mediaDirectories();
   const root = location === 'favorites' ? directories.favoritePath : directories.downloadPath;
   const value = String(filePath || '').trim();
-  if (!value || !path.isAbsolute(value) || !isPathInside(value, root) || !mediaKindForPath(value) || !fs.existsSync(value)) {
+  if (!canDeleteLocalMedia(value, location, root)) {
     return { ok: false, reason: '文件已被移动或删除' };
   }
   const result = await runMediaFileOperation('delete media file', async () => {
     await shell.trashItem(value);
+    mediaDownloads().forget([value]);
     notifyMediaDownloadsChanged({ status: 'deleted', path: value });
     return { ok: true };
   });
@@ -9116,7 +8983,7 @@ ipcMain.handle('media:deleteLocalBatch', async (_event, filePaths, location) => 
     const skippedPaths = [];
     const failedPaths = [];
     for (const value of uniquePaths.values()) {
-      if (!isPathInside(value, root) || !mediaKindForPath(value) || !fs.existsSync(value)) {
+      if (!canDeleteLocalMedia(value, location, root)) {
         skippedPaths.push(value);
         continue;
       }
@@ -9129,7 +8996,8 @@ ipcMain.handle('media:deleteLocalBatch', async (_event, filePaths, location) => 
       }
     }
     if (deletedPaths.length) {
-      notifyMediaDownloadsChanged({ status: 'batch-deleted', count: deletedPaths.length });
+      mediaDownloads().forget(deletedPaths);
+      notifyMediaDownloadsChanged({ status: 'batch-deleted', count: deletedPaths.length, paths: deletedPaths });
     }
     return {
       ok: deletedPaths.length > 0,
@@ -9142,18 +9010,17 @@ ipcMain.handle('media:deleteLocalBatch', async (_event, filePaths, location) => 
   if (result.ok) invalidateMediaListCache();
   return result;
 });
-ipcMain.handle('media:deleteDownloadHistoryItem', async (_event, taskId) => {
+ipcMain.handle('media:deleteDownloadHistoryItem', async (_event, taskId, recordOnly = false) => {
   const id = String(taskId || '').trim();
-  const task = loadMediaDownloadHistory().find((item) => item.id === id);
+  const task = mediaDownloads().history().find((item) => item.id === id);
   if (!task) return { ok: false, reason: '下载记录不存在或已被清除' };
   const filePath = String(task.path || '').trim();
   const removed = await runMediaFileOperation('delete completed media download', async () => {
-    const existed = !!filePath && path.isAbsolute(filePath) && !!mediaKindForPath(filePath) && fs.existsSync(filePath);
+    const existed = !recordOnly && mediaDownloads().isCurrent(filePath, id);
     if (existed) {
       await shell.trashItem(filePath);
     }
-    const history = forgetCompletedMediaDownload(id);
-    if (!history) throw new Error('download history could not be updated');
+    mediaDownloads().forget([filePath], id);
     notifyMediaDownloadsChanged({ status: 'deleted', path: filePath });
     return { ok: true, missing: !existed };
   });
@@ -9188,10 +9055,6 @@ ipcMain.handle('media:cancelDownloadTask', (_event, taskId) => {
   if (handle) {
     dismissedMediaDownloadTaskIds.add(id);
     try { handle.cancel?.(); } catch {}
-  }
-  if (mediaExternalAudioTrackers.has(id)) {
-    mediaExternalAudioTrackers.delete(id);
-    stopMediaExternalAudioMonitorIfIdle();
   }
   return { ok: true, cancelled: !!handle };
 });
@@ -9264,6 +9127,7 @@ ipcMain.handle('data:save', async (_event, data) => {
   const incomingSettings = { ...current.settings, ...sanitizeSettings(data.settings) };
   const settingsChanged = JSON.stringify(incomingSettings) !== JSON.stringify(current.settings || {});
   const stickyRefreshNeeded =
+    JSON.stringify(data.noteProjects || []) !== JSON.stringify(current.noteProjects || []) ||
     JSON.stringify(data.stickyProjects || []) !== JSON.stringify(current.stickyProjects || []) ||
     JSON.stringify(data.stickyNotes || []) !== JSON.stringify(current.stickyNotes || []);
   const hotkeysChanged =
@@ -9322,8 +9186,9 @@ ipcMain.handle('window:setAlwaysOnTop', (_event, enabled) => {
 });
 
 ipcMain.handle('window:minimize', () => {
-  notifyMainSuspend();
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.minimize();
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (process.platform === 'win32') mainWindow.setSkipTaskbar(false);
+  mainWindow.minimize();
   return true;
 });
 
@@ -9713,7 +9578,8 @@ async function openLocalFile(filePath) {
   return !error;
 }
 
-ipcMain.handle('file:open', async (_event, filePath) => {
+ipcMain.handle('file:open', async (_event, filePath, taskId) => {
+  if (taskId && !mediaDownloads().isCurrent(filePath, taskId)) return false;
   return openLocalFile(filePath);
 });
 
@@ -9734,7 +9600,8 @@ ipcMain.on('ui:setNativeTheme', (_event, theme) => {
   nativeTheme.themeSource = theme === 'dark' ? 'dark' : theme === 'light' ? 'light' : 'system';
 });
 
-ipcMain.handle('file:startDrag', (event, filePath) => {
+ipcMain.handle('file:startDrag', (event, filePath, taskId) => {
+  if (taskId && !mediaDownloads().isCurrent(filePath, taskId)) return false;
   const value = String(filePath || '').trim();
   if (!value || !path.isAbsolute(value) || !fs.existsSync(value) || event.sender.isDestroyed()) return false;
   try {
@@ -9750,7 +9617,8 @@ ipcMain.handle('file:startDrag', (event, filePath) => {
   }
 });
 
-ipcMain.handle('file:showContextMenu', (event, filePath) => {
+ipcMain.handle('file:showContextMenu', (event, filePath, taskId) => {
+  if (taskId && !mediaDownloads().isCurrent(filePath, taskId)) return false;
   const value = String(filePath || '').trim();
   if (!value || !path.isAbsolute(value) || !fs.existsSync(value)) return false;
   let directory = false;

@@ -6,6 +6,7 @@ const { performance } = require('perf_hooks');
 const {
   CoalescedAtomicJsonWriter,
   readJsonWithRecoverySync,
+  writeJsonAtomic,
   writeJsonAtomicSync,
 } = require('../src/data-persistence');
 
@@ -65,6 +66,20 @@ async function run() {
     assert(recovered, 'corrupt primary data should trigger backup recovery');
     assert.strictEqual(restored.revision, 100, 'backup recovery must restore the last valid snapshot');
     assert.strictEqual(JSON.parse(fs.readFileSync(dataFile, 'utf8')).revision, 100, 'recovered JSON must replace the corrupt primary');
+
+    const denyRename = () => { throw Object.assign(new Error('fixture: locked'), { code: 'EPERM' }); };
+    const syncRename = fs.renameSync, asyncRename = fs.promises.rename;
+    try {
+      fs.renameSync = denyRename;
+      assert.throws(() => writeJsonAtomicSync(dataFile, '{}', { backup: false }), /locked/);
+      assert.equal(JSON.parse(fs.readFileSync(dataFile)).revision, 100);
+      fs.promises.rename = denyRename;
+      await assert.rejects(writeJsonAtomic(dataFile, '{}', { backup: false }), /locked/);
+      assert.equal(JSON.parse(fs.readFileSync(dataFile)).revision, 100);
+    } finally {
+      fs.renameSync = syncRename;
+      fs.promises.rename = asyncRename;
+    }
 
     const leftovers = fs.readdirSync(tempDirectory).filter((name) => name.includes('.tmp-'));
     assert.deepStrictEqual(leftovers, [], 'atomic persistence must clean temporary files');

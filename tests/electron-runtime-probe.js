@@ -392,6 +392,7 @@ async function run() {
       const original={
         items:state.media.items,
         kind:state.media.kind,
+        localKinds:{...state.media.localKinds},
         tab:state.media.tab,
         loaded:state.media.loaded,
         renderVersion:state.media.renderVersion,
@@ -402,7 +403,7 @@ async function run() {
         deleteLocalMediaBatch:api.deleteLocalMediaBatch,
         showItemContextMenu:api.showItemContextMenu,
       };
-      for(const tab of ['downloads','favorites']) for(const kind of ['video','audio']){
+      for(const tab of ['downloads','favorites']) for(const kind of ['all','video','audio']){
         const batch=mediaBatchState(tab,kind);
         batch.active=false;
         batch.busy=false;
@@ -419,6 +420,7 @@ async function run() {
       const deleteCalls=[];
       state.media.items=currentItems;
       state.media.kind='video';
+      state.media.localKinds={downloads:'video',favorites:'all'};
       state.media.tab='downloads';
       state.media.loaded=true;
       state.media.renderVersion+=1;
@@ -445,10 +447,10 @@ async function run() {
       renderMediaList('downloads',{force:true});
       [...document.querySelectorAll('#mediaDownloadsList [data-media-path]')]
         .find(row=>row.dataset.mediaPath==='C:\\\\media\\\\beta.mp4').click();
-      state.media.kind='audio';
+      setMediaLocalKind('downloads','audio');
       renderMediaLists({force:true});
       const videoBatchActiveWhileAudio=mediaBatchState('downloads','video').active;
-      state.media.kind='video';
+      setMediaLocalKind('downloads','video');
       renderMediaLists({force:true});
       const afterKindReturn={
         active:mediaBatchState('downloads').active,
@@ -479,7 +481,7 @@ async function run() {
         remaining:state.media.items.filter(item=>item.location==='downloads'&&item.kind==='video').map(item=>item.name).sort(),
         activeAfterConfirm:mediaBatchState('downloads').active,
       };
-      for(const tab of ['downloads','favorites']) for(const kind of ['video','audio']){
+      for(const tab of ['downloads','favorites']) for(const kind of ['all','video','audio']){
         const batch=mediaBatchState(tab,kind);
         batch.active=false;
         batch.busy=false;
@@ -488,6 +490,8 @@ async function run() {
       }
       state.media.items=original.items;
       state.media.kind=original.kind;
+      state.media.localKinds=original.localKinds;
+      document.querySelectorAll('[data-media-filter]').forEach(el=>el.value=state.media.localKinds[el.dataset.mediaFilter]);
       state.media.tab=original.tab;
       state.media.loaded=original.loaded;
       state.media.renderVersion=original.renderVersion+1;
@@ -520,7 +524,7 @@ async function run() {
       api.showItemContextMenu=async kind=>kind==='media-folder'?'open-folder':'';
       api.openMediaCollection=async(location,kind,name)=>{calls.push({location,kind,name});return {ok:true,path:'C:/Favorites/video/项目收藏'};};
       const list=document.querySelector('#mediaFavoriteCollections');
-      list.innerHTML='<button class="media-collection" data-media-collection="项目收藏" type="button">项目收藏</button>';
+      list.innerHTML='<button class="media-collection" data-folder-kind="video" data-media-collection="项目收藏" type="button">项目收藏</button>';
       list.querySelector('button').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
       await new Promise(resolve=>setTimeout(resolve,10));
       state.media.kind=original.kind;
@@ -1304,7 +1308,7 @@ async function run() {
         favoritePath:'C:/Favorites',
         collections:{downloads:{video:['项目视频'],audio:['常用音乐']},favorites:{video:['项目收藏'],audio:['常用音乐']}},
         items:[
-          {path:'C:/Downloads/demo.mp4',directory:'C:/Downloads',name:'demo.mp4',kind:'video',size:2048,modifiedAt:2,favorite:false,location:'downloads',collection:''},
+          {path:'C:/Downloads/demo.mp4',directory:'C:/Downloads',name:'demo.mp4',kind:'video',size:2048,modifiedAt:10000,favorite:false,location:'downloads',collection:''},
           {path:'C:/Downloads/音乐/测试歌曲歌词.lrc',directory:'C:/Downloads/音乐',name:'测试歌曲歌词.lrc',kind:'audio',lyrics:true,size:512,modifiedAt:4,favorite:false,location:'downloads',collection:''},
           {path:'C:/Downloads/music.flac',directory:'C:/Downloads',name:'music.flac',kind:'audio',size:1024,modifiedAt:1,favorite:false,location:'downloads',collection:''},
           ...syntheticDownloads,
@@ -1396,7 +1400,7 @@ async function run() {
         formatChoices:[...document.querySelectorAll('#mediaMusicResults [data-music-format-choice]')].map(button=>button.textContent.trim()),
         previewButtons:document.querySelectorAll('#mediaMusicResults [data-music-preview]').length,
         favoriteIconButtons:document.querySelectorAll('#mediaMusicResults .media-music-favorite-button svg').length,
-        activeAudioControls:!!document.querySelector('#mediaMusicResults audio[data-music-preview-audio][controls]'),
+        activeAudioControls:!!document.querySelector('#mediaMusicPlayer:not([hidden]) audio[data-music-preview-audio][controls]'),
         topFormatControls:!!document.querySelector('#mediaMusicFormats'),
       };
       document.querySelector('#mediaMusicResults .media-music-result')?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
@@ -1414,11 +1418,13 @@ async function run() {
       state.media.browserVisible=false;
       renderMediaBrowserState();
       setMediaTab('downloads');
+      setMediaLocalKind('downloads','audio');
       await new Promise(resolve=>setTimeout(resolve,20));
       const lyricsRow=[...document.querySelectorAll('#mediaDownloadsList [data-media-row]')].find(row=>row.querySelector('.media-name')?.textContent.trim()==='测试歌曲歌词.lrc');
       const downloadedMusicControls={
         rowPlayButtons:document.querySelectorAll('#mediaDownloadsList [data-media-action="play"]').length,
-        localPlayerVisible:!document.querySelector('#mediaLocalPlayer').hidden,
+        localPlayerVisible:!!document.querySelector('#mediaLocalPlayer'),
+        audioOpens:[...document.querySelectorAll('#mediaDownloadsList [data-media-action="open"]')].map(el=>el.title),
         musicProviderLabel:document.querySelector('#mediaMusicProvider')?.textContent.trim()||'',
         musicManualPortalAvailable:!document.querySelector('#mediaMusicManualPortal').hidden,
         firstDownloaded:filteredMediaItems('downloads')[0]?.name||'',
@@ -1427,9 +1433,10 @@ async function run() {
         lyricsFavoriteButton:!!lyricsRow?.querySelector('[data-media-action="favorite"]'),
       };
       document.querySelector('#mediaKindTabs [data-media-kind="video"]').click();
-      const videoDownloadModeSelected=state.media.kind==='video'&&state.media.tab==='downloads';
+      const videoOpensInput=state.media.kind==='video'&&state.media.tab==='portal'&&document.activeElement===document.querySelector('#mediaVideoInput');
       setMediaTab('downloads');
-      const downloadKindLabel=document.querySelector('#mediaKindLabel').textContent.trim();
+      const preservedDownloadFilter=document.querySelector('[data-media-filter="downloads"]').value;
+      setMediaLocalKind('downloads','video');
       await new Promise(resolve=>setTimeout(resolve,20));
       const allDownloadedCount=filteredMediaItems('downloads').length;
       const initialVirtualRows=document.querySelectorAll('#mediaDownloadsList [data-media-row]').length;
@@ -1459,13 +1466,12 @@ async function run() {
       document.querySelector('#confirmModal').click();
       await favoritePromise;
       setMediaTab('favorites');
-      document.querySelector('#mediaKindToggle').click();
-      const kindMenuOpened=!document.querySelector('#mediaKindMenu').hidden;
+      setMediaLocalKind('favorites','video');
+      const favoriteFilterIndependent=document.querySelector('[data-media-filter="favorites"]').value==='video'&&!document.querySelector('#mediaKindToggle');
       document.querySelector('#mediaKindTabs [data-media-kind="audio"]').click();
-      const kindDropdownKeepsFavorites={kind:state.media.kind,tab:state.media.tab,label:document.querySelector('#mediaKindLabel').textContent.trim(),menuHidden:document.querySelector('#mediaKindMenu').hidden};
+      const musicFromFavorites={kind:state.media.kind,tab:state.media.tab,filter:mediaLocalKind('favorites'),focused:document.activeElement===musicInput};
       document.querySelector('#mediaKindTabs [data-media-kind="video"]').click();
-      document.querySelector('#mediaKindHome').click();
-      const kindHomeOpensPortal={kind:state.media.kind,tab:state.media.tab};
+      const videoFromMusic={kind:state.media.kind,tab:state.media.tab};
       setMediaTab('favorites');
       await new Promise(resolve=>setTimeout(resolve,30));
       const favoriteRow=document.querySelector('#mediaFavoritesList [data-media-row="0"]');
@@ -1493,8 +1499,7 @@ async function run() {
       setMediaTab('downloads');
       await new Promise(resolve=>setTimeout(resolve,20));
       updateMediaDownloadTask({id:'runtime-download',name:'runtime.mp4',status:'downloading',receivedBytes:50,totalBytes:100,percent:50});
-      state.media.downloadsExpanded=true;
-      renderMediaDownloadBubble();
+      setMediaTasksExpanded(true);
       const downloadToggleRect=document.querySelector('#mediaDownloadToggle').getBoundingClientRect();
       const downloadRingRect=document.querySelector('.media-download-ring').getBoundingClientRect();
       const downloadBubble={
@@ -1504,7 +1509,7 @@ async function run() {
         tasks:document.querySelectorAll('#mediaDownloadTaskList .media-download-task').length,
         toggleSize:[downloadToggleRect.width,downloadToggleRect.height],
         ringSize:[downloadRingRect.width,downloadRingRect.height],
-        ringAligned:Math.abs(downloadToggleRect.left-downloadRingRect.left)<0.1&&Math.abs(downloadToggleRect.top-downloadRingRect.top)<0.1,
+        ringAligned:downloadRingRect.left>=downloadToggleRect.left&&downloadRingRect.right<=downloadToggleRect.right&&Math.abs(downloadToggleRect.top+downloadToggleRect.height/2-downloadRingRect.top-downloadRingRect.height/2)<1,
       };
       updateMediaDownloadTask({id:'runtime-pause-delete',name:'pause-delete.mp4',status:'downloading',receivedBytes:25,totalBytes:100,percent:25});
       await toggleMediaDownloadTaskPause('runtime-pause-delete');
@@ -1601,14 +1606,14 @@ async function run() {
         bubbleVisibility[tab]=getComputedStyle(document.querySelector('#mediaDownloadBubble')).display!=='none';
       }
       setMediaTab('downloads');
-      const downloadsSearchRow=document.querySelector('#mediaDownloadsSearch').closest('.media-search-row');
-      const favoritesSearchRow=document.querySelector('#mediaFavoritesSearch').closest('.media-search-row');
+      const downloadsPanel=document.querySelector('#mediaDownloadsSearch').closest('[data-media-panel]');
+      const favoritesPanel=document.querySelector('#mediaFavoritesSearch').closest('[data-media-panel]');
       const mediaLayout={
         libraryTabsLeft:!!document.querySelector('.media-nav-left > #mediaTabs'),
         libraryTabOrder:[...document.querySelectorAll('#mediaTabs [data-media-tab]')].map(button=>button.dataset.mediaTab),
         bubbleInNav:!!document.querySelector('.media-nav-right > #mediaDownloadBubble'),
-        downloadCountAfterSearch:downloadsSearchRow?.children[1]?.id==='mediaDownloadsSummary',
-        favoriteCountAfterSearch:favoritesSearchRow?.children[1]?.id==='mediaFavoritesSummary',
+        downloadCountInFooter:!!downloadsPanel?.querySelector('.media-list-footer > #mediaDownloadsSummary'),
+        favoriteCountInFooter:!!favoritesPanel?.querySelector('.media-list-footer > #mediaFavoritesSummary'),
       };
       setMediaKind('audio',{showPortal:true});
       state.media.musicSearch={status:'searching',query:'测试歌曲',requestId:501,results:[]};
@@ -1682,16 +1687,16 @@ async function run() {
         activeNav:document.querySelector('.nav-btn.active')?.dataset.view||'',
         rows:document.querySelectorAll('#mediaDownloadsList [data-media-row]').length,
         typeOptions:[...document.querySelectorAll('#mediaKindTabs [data-media-kind]')].map(button=>button.textContent.trim()),
-        audioPortalSelected,videoDownloadModeSelected,downloadKindLabel,kindMenuOpened,kindDropdownKeepsFavorites,kindHomeOpensPortal,favoriteOrder,videoProviderHiddenOnAudio,matchingSearchRows,missingSearchRows,
+        audioPortalSelected,videoOpensInput,preservedDownloadFilter,favoriteFilterIndependent,musicFromFavorites,videoFromMusic,favoriteOrder,videoProviderHiddenOnAudio,matchingSearchRows,missingSearchRows,
         allDownloadedCount,initialVirtualRows,maxVirtualRows,reachedLastDownload,
         mediaRowsDraggable:[first.draggable,favoriteRow.draggable],
         hasDownloadTab:!!document.querySelector('#mediaTabs [data-media-tab="portal"]'),
         hasDownloadCollections:!!document.querySelector('#mediaDownloadCollections'),
         hasMediaCacheClear:!!document.querySelector('#clearMediaCache'),
         hasInlinePaths:!!document.querySelector('#mediaDownloadPath, #mediaFavoritePath'),
-        hasAllFilter:!!document.querySelector('[data-media-filters] [data-media-type="all"]'),
+        hasAllFilter:document.querySelectorAll('[data-media-filter] option[value="all"]').length===2,
         copyActions:document.querySelectorAll('#mediaDownloadsList [data-media-action="copy"]').length,
-        deleteActions:document.querySelectorAll('#mediaDownloadsList [data-media-action="delete"]').length,
+        moreActions:document.querySelectorAll('#mediaDownloadsList [data-media-action="more"]').length,
         downloadBubble,completedHistory,completedHistoryActions,viewAllDownloads,clearedHistory,bubbleVisibility,mediaLayout,
         bubblePanel:document.querySelector('#mediaDownloadBubble').closest('[data-media-panel]')?.dataset.mediaPanel||'',
         provider:document.querySelector('#mediaVideoProvider').textContent.trim(),
@@ -1749,7 +1754,7 @@ async function run() {
   assert.strictEqual(mediaLibraryMetrics.verificationFlow.closedAfterVerification, true, 'successful verification must return to the application');
   assert.deepStrictEqual(mediaLibraryMetrics.browserTogglePersistence, {available:true,browserVisible:true});
   assert.deepStrictEqual(mediaLibraryMetrics.localPlaybackRequests, []);
-  assert.deepStrictEqual(mediaLibraryMetrics.downloadedMusicControls, {rowPlayButtons:0,localPlayerVisible:false,musicProviderLabel:'歌曲宝',musicManualPortalAvailable:true,firstDownloaded:'测试歌曲歌词.lrc',lyricsVisible:true,lyricsType:'歌词',lyricsFavoriteButton:false});
+  assert.deepStrictEqual(mediaLibraryMetrics.downloadedMusicControls, {rowPlayButtons:0,localPlayerVisible:false,audioOpens:['打开歌词','打开文件'],musicProviderLabel:'歌曲宝',musicManualPortalAvailable:true,firstDownloaded:'测试歌曲歌词.lrc',lyricsVisible:true,lyricsType:'LRC · 歌词',lyricsFavoriteButton:false});
   assert.strictEqual(mediaLibraryMetrics.providerRouting.douyinProvider.id, 'douyin');
   assert.strictEqual(mediaLibraryMetrics.providerRouting.douyinProvider.portalUrl, 'https://dlpanda.com/zh-CN');
   assert.strictEqual(mediaLibraryMetrics.providerRouting.douyinProvider.autoDownloadQuality, 'highest');
@@ -1777,13 +1782,13 @@ async function run() {
   assert.strictEqual(mediaLibraryMetrics.activeView, 'mediaView');
   assert.strictEqual(mediaLibraryMetrics.activeNav, 'media');
   assert(mediaLibraryMetrics.rows > 0 && mediaLibraryMetrics.rows <= 48, `media virtual DOM exceeded 48 rows: ${mediaLibraryMetrics.rows}`);
-  assert.deepStrictEqual(mediaLibraryMetrics.typeOptions, ['视频','音乐']);
+  assert.deepStrictEqual(mediaLibraryMetrics.typeOptions, ['搜音乐','解析视频']);
   assert.strictEqual(mediaLibraryMetrics.audioPortalSelected, true);
-  assert.strictEqual(mediaLibraryMetrics.videoDownloadModeSelected, true);
-  assert.strictEqual(mediaLibraryMetrics.downloadKindLabel, '视频');
-  assert.strictEqual(mediaLibraryMetrics.kindMenuOpened, true);
-  assert.deepStrictEqual(mediaLibraryMetrics.kindDropdownKeepsFavorites, {kind:'audio',tab:'favorites',label:'音乐',menuHidden:true});
-  assert.deepStrictEqual(mediaLibraryMetrics.kindHomeOpensPortal, {kind:'video',tab:'portal'});
+  assert.strictEqual(mediaLibraryMetrics.videoOpensInput, true);
+  assert.strictEqual(mediaLibraryMetrics.preservedDownloadFilter, 'audio');
+  assert.strictEqual(mediaLibraryMetrics.favoriteFilterIndependent, true);
+  assert.deepStrictEqual(mediaLibraryMetrics.musicFromFavorites, {kind:'audio',tab:'portal',filter:'video',focused:true});
+  assert.deepStrictEqual(mediaLibraryMetrics.videoFromMusic, {kind:'video',tab:'portal'});
   assert.deepStrictEqual(mediaLibraryMetrics.favoriteOrder, {changed:true,names:['second.mp4','first.mp4'],persisted:['second.mp4','first.mp4']});
   assert.strictEqual(mediaLibraryMetrics.videoProviderHiddenOnAudio, true);
   assert.strictEqual(mediaLibraryMetrics.matchingSearchRows, 1);
@@ -1796,10 +1801,12 @@ async function run() {
   assert.strictEqual(mediaLibraryMetrics.hasDownloadCollections, false);
   assert.strictEqual(mediaLibraryMetrics.hasMediaCacheClear, false);
   assert.strictEqual(mediaLibraryMetrics.hasInlinePaths, false);
-  assert.strictEqual(mediaLibraryMetrics.hasAllFilter, false);
+  assert.strictEqual(mediaLibraryMetrics.hasAllFilter, true);
   assert.strictEqual(mediaLibraryMetrics.copyActions, 0);
-  assert.strictEqual(mediaLibraryMetrics.deleteActions, mediaLibraryMetrics.rows);
-  assert.deepStrictEqual(mediaLibraryMetrics.downloadBubble, {active:true,open:true,ring:'50 100',tasks:1,toggleSize:[40,40],ringSize:[40,40],ringAligned:true});
+  assert.strictEqual(mediaLibraryMetrics.moreActions, mediaLibraryMetrics.rows);
+  const {toggleSize,...taskStatus}=mediaLibraryMetrics.downloadBubble;
+  assert(toggleSize[0]>=90&&toggleSize[1]===35,'the download task button must fit its text and badge');
+  assert.deepStrictEqual(taskStatus, {active:true,open:true,ring:'50 100',tasks:1,ringSize:[18,18],ringAligned:true});
   assert.strictEqual(mediaLibraryMetrics.musicDownloadStates.active, true);
   assert(mediaLibraryMetrics.musicDownloadStates.names.includes('测试歌曲（准备下载）'));
   assert(mediaLibraryMetrics.musicDownloadStates.names.includes('高清歌曲（等待夸克下载）'));
@@ -1844,8 +1851,8 @@ async function run() {
     libraryTabsLeft:true,
     libraryTabOrder:['downloads','favorites'],
     bubbleInNav:true,
-    downloadCountAfterSearch:true,
-    favoriteCountAfterSearch:true,
+    downloadCountInFooter:true,
+    favoriteCountInFooter:true,
   });
   assert.strictEqual(mediaLibraryMetrics.bubblePanel, '');
   assert.strictEqual(mediaLibraryMetrics.provider, '解析');

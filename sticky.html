@@ -1058,8 +1058,30 @@
       if(text) text.textContent=`鼠标靠近便签时可编辑、取消置顶、镜像、旋转和调整透明度。鼠标停在图片或附件上时，按 ${mirror} 镜像，按 ${rotate} 旋转，按 ${opacity} 调节透明度。`;
       setTimeout(()=>$('#toolsGuide')?.classList.add('show'),120);
     }
+    let draftRequest=0;
+    async function loadDraft(){
+      const request=++draftRequest;
+      if(!state.temporarySaved&&!$('#textInput')){
+        state.projectId=TEMP_STICKY_PROJECT_ID;
+        markEditBaseline();
+        render();
+        $('#textInput')?.focus({preventScroll:true});
+      }
+      // Do not rebuild a live editor when categories arrive: that would drop
+      // the caret, selection, undo history and any composition in progress.
+      const context=await api.getStickyDraftContext();
+      if(request!==draftRequest||state.id||state.source!=='sticky') return;
+      applySettings(context?.settings||{});
+      state.projects=context?.projects||[];
+      if(state.projectId!==TEMP_STICKY_PROJECT_ID&&!state.projects.some(p=>p.id===state.projectId)){
+        state.projectId=TEMP_STICKY_PROJECT_ID;
+      }
+      const select=$('#stickyProjectSelect');
+      if(select) select.innerHTML=projectOptions(state.projectId);
+    }
     async function loadData(){
       const quickNewSticky=state.source==='sticky' && !state.id;
+      if(quickNewSticky&&api.getStickyDraftContext) return loadDraft();
       const useFavoriteData=quickNewSticky || state.source!=='sticky';
       const [notes,projects,settings]=await Promise.all([
         useFavoriteData ? (api.getNotes?.() || []) : (api.getStickyNotes?.() || []),

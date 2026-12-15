@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <script>if(window.nativeAPI?.platform==='darwin') document.documentElement.classList.add('platform-mac');</script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>玄念9.3.1</title>
+  <title>玄念9.3.4</title>
   <link rel="icon" href="src/xuannian-logo-256.png" />
   <link rel="stylesheet" href="src/media-library.css" />
   <style>
@@ -150,41 +150,7 @@
     .window-btn svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
     .platform-mac #windowMinBtn,.platform-mac #windowMaxBtn,.platform-mac #windowCloseBtn{display:none!important}
     .platform-mac .drag-strip{right:46px}
-    .media-download-bubble{position:relative;flex:none;z-index:40;-webkit-app-region:no-drag}
-    .media-download-toggle{position:relative;width:40px;height:40px;display:grid;place-items:center;border:1px solid var(--line);border-radius:50%;background:var(--panel);color:var(--muted);box-shadow:0 4px 14px rgba(0,0,0,.1)}
-    .media-download-toggle:hover,.media-download-bubble.open .media-download-toggle{color:var(--text);background:var(--panel-soft)}
-    .media-download-toggle>svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-    .media-download-toggle>.media-download-ring{position:absolute;left:50%;top:50%;width:40px;height:40px;transform:translate(-50%,-50%) rotate(-90deg);pointer-events:none}
-    .media-download-ring circle{fill:none;stroke:transparent;stroke-width:2.2}
-    .media-download-bubble.active .media-download-ring circle{stroke:#4d8d74;stroke-linecap:round}
-    .media-download-count{position:absolute;right:-3px;top:-3px;min-width:16px;height:16px;display:none;align-items:center;justify-content:center;padding:0 4px;border-radius:8px;background:#242424;color:#fff;font-size:9px;font-weight:800}
-    .media-download-bubble.active .media-download-count{display:flex}
-    body.dark .media-download-count{background:#f1f1f1;color:#222}
-    .media-download-popover{position:absolute;right:0;top:46px;width:340px;max-width:calc(100vw - 110px);max-height:320px;display:none;flex-direction:column;border:1px solid var(--line);border-radius:8px;background:var(--panel);box-shadow:var(--shadow);overflow:hidden}
-    .media-download-bubble.open .media-download-popover{display:flex}
-    .media-download-head{height:42px;flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 9px 0 12px;border-bottom:1px solid var(--line);font-size:12px;font-weight:800}
-    .media-download-head-title{display:flex;align-items:center;gap:7px;min-width:0;white-space:nowrap}
-    .media-download-head-meta{display:flex;align-items:center;gap:8px;min-width:0}
-    .media-download-head span{color:var(--muted);font-size:10px}
-    .media-download-view-all{height:24px;padding:0 5px;border-radius:4px;color:var(--accent);font-size:10px;font-weight:800;white-space:nowrap}
-    .media-download-view-all:hover{background:var(--panel-soft);color:var(--text)}
-    .media-download-clear{height:26px;padding:0 9px;border:1px solid var(--line);border-radius:5px;background:var(--panel-soft);color:var(--muted);font-size:10px;font-weight:800}
-    .media-download-clear:hover{border-color:color-mix(in srgb,var(--danger) 45%,var(--line));background:color-mix(in srgb,var(--danger) 9%,var(--panel));color:var(--danger)}
-    .media-download-clear[hidden]{display:none}
-    .media-download-list{min-height:74px;max-height:276px;overflow:auto}
-    .media-download-task{padding:10px 12px;border-bottom:1px solid var(--line);cursor:default}
-    .media-download-task:last-child{border-bottom:0}
-    .media-download-task-head{display:flex;align-items:center;gap:8px;min-width:0}
-    .media-download-task-name{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:800}
-    .media-download-task-status{flex:none;color:var(--muted);font-size:10px}
-    .media-download-task-action{width:24px;height:24px;flex:none;display:grid;place-items:center;border-radius:5px;color:var(--muted)}
-    .media-download-task-action:hover{background:var(--panel-soft);color:var(--text)}
-    .media-download-task-delete:hover{color:var(--danger)}
-    .media-download-task-action svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-    .media-download-task-pause svg{fill:currentColor;stroke:none}
-    .media-download-track{height:3px;margin-top:8px;border-radius:2px;background:var(--panel-soft);overflow:hidden}
-    .media-download-track span{display:block;height:100%;width:0;background:#4d8d74;transition:width .12s linear}
-    .media-download-empty{height:74px;display:grid;place-items:center;color:var(--muted);font-size:11px}
+
     button,input,textarea,select,.icon-btn,.record-actions,.modal,.modal-backdrop,.modal-close,.quick-pill,.category-actions,.sticky-actions,.sticky-card-actions,.attachment-upload-btn,.editor-upload-btn{ -webkit-app-region:no-drag; pointer-events:auto; }
 
     .view{display:none;min-height:0;flex:1;padding:24px 18px 14px;overflow:hidden}
@@ -1115,41 +1081,32 @@
     </section>
 
     <section class="view" id="mediaView">
-      <div class="header">
-        <h1>媒体库</h1>
-        <p>视频下载与音乐搜索</p>
-      </div>
+      <div class="header"><h1>媒体库</h1></div>
       <div class="media-nav" id="mediaNav">
-        <div class="media-nav-left">
-          <div class="media-kind-select" id="mediaKindTabs">
-            <div class="media-kind-control">
-              <button class="media-kind-home" id="mediaKindHome" type="button" title="打开视频下载页">
-                <span class="media-kind-toggle-icon" id="mediaKindToggleIcon"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m10 9 5 3-5 3Z"></path></svg></span>
-                <span id="mediaKindLabel">视频</span>
-              </button>
-              <button class="media-kind-toggle" id="mediaKindToggle" type="button" aria-label="切换媒体类型" aria-haspopup="listbox" aria-expanded="false"><svg class="media-kind-chevron" viewBox="0 0 24 24"><path d="m7 9 5 5 5-5"></path></svg></button>
-            </div>
-            <div class="media-kind-menu" id="mediaKindMenu" role="listbox" aria-label="媒体类型" hidden>
-              <button class="media-kind-option active" data-media-kind="video" type="button" role="option" aria-selected="true"><span><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m10 9 5 3-5 3Z"></path></svg></span>视频</button>
-              <button class="media-kind-option" data-media-kind="audio" type="button" role="option" aria-selected="false"><span><svg viewBox="0 0 24 24"><path d="M9 18V5l10-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="16" cy="16" r="3"></circle></svg></span>音乐</button>
-            </div>
+        <nav class="media-nav-left" aria-label="媒体库导航">
+          <div class="media-tabs" id="mediaKindTabs" aria-label="查找媒体">
+            <button class="media-tab" data-media-kind="audio" type="button"><svg viewBox="0 0 24 24"><path d="M9 17V6l11-2v11M9 10l11-2"></path><ellipse cx="6" cy="17.5" rx="3" ry="2.5"></ellipse><ellipse cx="17" cy="15.5" rx="3" ry="2.5"></ellipse></svg><span>搜音乐</span></button>
+            <button class="media-tab active" data-media-kind="video" type="button" aria-current="page"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"></rect><path d="m10 9 5 3-5 3Z"></path></svg><span>解析视频</span></button>
           </div>
-          <div class="media-tabs" id="mediaTabs" role="tablist" aria-label="本地媒体">
-            <button class="media-tab" data-media-tab="downloads" role="tab"><svg viewBox="0 0 24 24"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M5 20h14"></path></svg><span>已下载</span></button>
-            <button class="media-tab" data-media-tab="favorites" role="tab"><svg viewBox="0 0 24 24"><path d="M6 4.5A1.5 1.5 0 0 1 7.5 3h9A1.5 1.5 0 0 1 18 4.5V21l-6-4-6 4Z"></path></svg><span>收藏</span></button>
+          <i class="media-nav-divider" aria-hidden="true"></i>
+          <div class="media-tabs" id="mediaTabs" aria-label="本地媒体">
+            <button class="media-tab" data-media-tab="downloads" type="button"><svg viewBox="0 0 24 24"><path d="M12 3v12m-4.5-4.5L12 15l4.5-4.5M4 15v3a2.3 2.3 0 0 0 2.3 2.3h11.4A2.3 2.3 0 0 0 20 18v-3"></path></svg><span>已下载</span></button>
+            <button class="media-tab" data-media-tab="favorites" type="button"><svg viewBox="0 0 24 24"><path d="M6 4.5A1.5 1.5 0 0 1 7.5 3h9A1.5 1.5 0 0 1 18 4.5V21l-6-4-6 4Z"></path></svg><span>我的收藏</span></button>
           </div>
-        </div>
+        </nav>
         <div class="media-nav-right">
           <div class="media-download-bubble" id="mediaDownloadBubble">
-            <button class="media-download-toggle" id="mediaDownloadToggle" type="button" title="下载记录" aria-expanded="false">
-              <svg viewBox="0 0 24 24"><path d="M12 4v11"></path><path d="m8 11 4 4 4-4"></path><path d="M5 19h14"></path></svg>
-              <svg class="media-download-ring" viewBox="0 0 40 40"><circle id="mediaDownloadRing" cx="20" cy="20" r="18" pathLength="100" stroke-dasharray="0 100"></circle></svg>
-              <span class="media-download-count" id="mediaDownloadCount">0</span>
+            <button class="media-download-toggle" id="mediaDownloadToggle" type="button" title="查看下载任务和已完成记录" aria-expanded="false" aria-controls="mediaDownloadPopover">
+              <svg class="media-download-ring" viewBox="0 0 40 40" aria-hidden="true"><circle class="media-ring-track" cx="20" cy="20" r="17"></circle><circle id="mediaDownloadRing" cx="20" cy="20" r="17" pathLength="100" stroke-dasharray="0 100"></circle></svg>
+              <span>下载任务</span><span class="media-download-count" id="mediaDownloadCount">0</span>
             </button>
-            <div class="media-download-popover" id="mediaDownloadPopover">
-              <div class="media-download-head"><div class="media-download-head-title"><strong>下载记录</strong><button class="media-download-view-all" id="mediaDownloadViewAll" type="button" title="进入媒体库查看全部已下载文件">查看全部已下载</button></div><div class="media-download-head-meta"><span id="mediaDownloadSummary">暂无任务</span><button class="media-download-clear" id="mediaDownloadClear" type="button" title="一键清除已完成的下载记录" hidden>清空</button></div></div>
+            <button id="mediaTaskScrim" type="button" aria-label="收起下载任务" tabindex="-1"></button>
+            <aside class="media-download-popover" id="mediaDownloadPopover" aria-label="下载任务">
+              <div class="media-download-head"><strong>下载任务</strong><button class="media-icon-button" id="mediaDownloadClose" type="button" aria-label="关闭下载任务" title="关闭下载任务"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"></path></svg></button></div>
+              <div class="media-download-head-meta"><span id="mediaDownloadSummary">暂无任务</span><button class="media-download-clear" id="mediaDownloadClear" type="button" title="一键清除已完成的下载记录" hidden>清空已完成</button></div>
               <div class="media-download-list" id="mediaDownloadTaskList"></div>
-            </div>
+              <button class="media-download-view-all" id="mediaDownloadViewAll" type="button" title="进入媒体库查看全部已下载文件">查看全部已下载</button>
+            </aside>
           </div>
         </div>
       </div>
@@ -1164,12 +1121,13 @@
           <div class="media-provider-line" data-media-launcher="video"><span id="mediaVideoProvider">等待识别平台</span><button class="media-manual-portal" id="mediaVideoManualPortal" type="button" title="打开原下载站手动处理" aria-label="打开原下载站手动处理" hidden><svg viewBox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"></path><circle cx="12" cy="12" r="2.5"></circle></svg></button></div>
           <div class="media-launch-band" data-media-launcher="audio" hidden>
             <div class="media-launch-field">
+              <svg class="media-music-glass" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.8"></circle><path d="m15.5 15.5 5 5"></path></svg>
               <input class="media-launch-input" id="mediaMusicInput" placeholder="输入歌曲名、歌手或专辑" autocomplete="off" />
               <button class="media-launch-clear" id="mediaClearMusicInput" type="button" title="清空音乐搜索" aria-label="清空音乐搜索" hidden><svg viewBox="0 0 24 24"><path d="M6 6l12 12"></path><path d="M18 6 6 18"></path></svg></button>
             </div>
             <button class="black-btn media-search-command" id="mediaSearchMusic" type="button">搜索音乐</button>
           </div>
-          <div class="media-provider-line" data-media-launcher="audio" hidden><span class="media-provider-pill" id="mediaMusicProvider">歌曲宝</span><button class="media-provider-pill" id="mediaMusicVerificationOpen" type="button" hidden>打开验证</button><button class="media-manual-portal" id="mediaMusicManualPortal" type="button" title="打开歌曲宝手动处理" aria-label="打开歌曲宝手动处理" hidden><svg viewBox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"></path><circle cx="12" cy="12" r="2.5"></circle></svg></button></div>
+          <div class="media-provider-line" data-media-launcher="audio" hidden><div class="media-results-heading" id="mediaMusicHeading" hidden><strong>搜索结果</strong><span id="mediaMusicTotal"></span></div><span class="media-provider-pill" id="mediaMusicProvider">歌曲宝</span><button class="media-provider-pill" id="mediaMusicVerificationOpen" type="button" hidden>打开验证</button><button class="media-manual-portal" id="mediaMusicManualPortal" type="button" title="打开歌曲宝手动处理" aria-label="打开歌曲宝手动处理" hidden><svg viewBox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"></path><circle cx="12" cy="12" r="2.5"></circle></svg><span id="mediaMusicManualLabel">查看原网页</span></button></div>
           <div class="media-portal-stage">
             <div class="media-direct-shell" id="mediaDirectShell">
             <div class="media-automation-progress" id="mediaAutomationProgress" hidden>
@@ -1201,6 +1159,13 @@
                 <span id="mediaMusicAddress">每条结果均可试听、下载或收藏</span>
               </div>
               <div class="media-music-results" id="mediaMusicResults" hidden></div>
+              <div class="media-music-preview" id="mediaMusicPlayer" hidden>
+                <span class="media-disc" aria-hidden="true"></span>
+                <div class="media-player-caption"><strong id="mediaMusicPlayerName"></strong><span id="mediaMusicPlayerArtist"></span></div>
+                <audio id="mediaMusicPlayerAudio" data-music-preview-audio controls controlslist="nodownload noremoteplayback" preload="metadata" hidden></audio>
+                <span id="mediaMusicPlayerStatus" role="status"></span>
+                <button class="media-icon-button" id="mediaMusicPlayerClose" type="button" title="关闭试听" aria-label="关闭试听"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"></path></svg></button>
+              </div>
             </div>
           </div>
           <div class="media-browser-shell" id="mediaBrowserShell" hidden>
@@ -1220,46 +1185,46 @@
           <div class="media-search-row">
             <div class="media-search-toolbar">
               <span class="media-search-icon"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"></circle><path d="m20 20-3.5-3.5"></path></svg></span>
-              <input class="media-search-input" id="mediaDownloadsSearch" placeholder="搜索已下载内容" autocomplete="off" spellcheck="false" />
+              <input class="media-search-input" id="mediaDownloadsSearch" placeholder="在已下载中查找" aria-label="在已下载中查找" autocomplete="off" spellcheck="false" />
               <button class="media-search-clear" id="clearMediaDownloadsSearch" type="button" title="清空搜索">×</button>
             </div>
-            <span class="media-list-summary" id="mediaDownloadsSummary"></span>
+            <label class="media-type-filter"><svg viewBox="0 0 24 24"><path d="M3 5.5h18M6 12h12m-9 6.5h6"></path></svg><select data-media-filter="downloads" aria-label="筛选已下载文件类型"><option value="all">全部类型</option><option value="audio">音频</option><option value="video">视频</option><option value="image">图片</option></select><svg viewBox="0 0 24 24"><path d="m6.5 9 5.5 5.5L17.5 9"></path></svg></label>
+            <button class="media-library-tool" id="mediaOpenDownloads" type="button" title="打开下载目录" aria-label="打开下载目录"><svg viewBox="0 0 24 24"><path d="M3 17V6a2 2 0 0 1 2-2h5l2.2 2.5H19a2 2 0 0 1 2 2V10M3 18l2-7a1.5 1.5 0 0 1 1.5-1.1h14.3a1.1 1.1 0 0 1 1 1.4L20 18a2 2 0 0 1-2 1.5H5a2 2 0 0 1-2-1.5Z"></path></svg><span>打开目录</span></button>
             <button class="media-batch-btn select-all" data-media-batch-select-all="downloads" type="button" hidden>全选</button>
             <div class="media-batch-actions" data-media-batch-actions="downloads">
               <button class="media-batch-btn" data-media-batch-cancel="downloads" type="button" hidden>取消</button>
-              <button class="media-batch-btn icon-only" data-media-batch-start="downloads" type="button" title="批量删除" aria-label="批量删除"><svg viewBox="0 0 24 24"><path d="M4 7h16"></path><path d="M9 7V4h6v3"></path><path d="M7 7l1 13h8l1-13"></path><path d="M10 11v5M14 11v5"></path></svg></button>
+              <button class="media-batch-btn media-library-tool" data-media-batch-start="downloads" type="button" title="批量管理" aria-label="批量管理"><svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="3"></rect><path d="m7.7 12.2 3 3.1 5.8-6.1"></path></svg><span>批量管理</span></button>
               <button class="media-batch-btn confirm" data-media-batch-confirm="downloads" type="button" hidden>确认删除</button>
             </div>
             <button class="media-icon-button" data-media-refresh type="button" title="刷新"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5"></path><path d="M4 17v-5h5"></path><path d="M6.1 9a7 7 0 0 1 11.7-2.6L20 8"></path><path d="m4 16 2.2 1.6A7 7 0 0 0 18 15"></path></svg></button>
           </div>
-          <div class="media-local-player" id="mediaLocalPlayer" hidden>
-            <span class="media-local-player-icon"><svg viewBox="0 0 24 24"><path d="M9 18V5l10-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="16" cy="16" r="3"></circle></svg></span>
-            <strong id="mediaLocalPlayerName"></strong>
-            <audio id="mediaLocalAudio" controls controlslist="nodownload noremoteplayback" preload="metadata"></audio>
-            <button class="media-local-player-close" id="mediaLocalPlayerClose" type="button" title="关闭播放器"><svg viewBox="0 0 24 24"><path d="m6 6 12 12"></path><path d="m18 6-12 12"></path></svg></button>
-          </div>
+          <div class="media-table-head"><span>文件名</span><span class="media-size">文件大小</span><button class="media-date" type="button" data-media-sort="downloads" title="切换时间排序">下载时间 <span>↓</span></button><span>操作</span></div>
           <div class="media-list-shell"><div class="media-list" id="mediaDownloadsList"></div></div>
+          <div class="media-list-footer"><span class="media-list-summary" id="mediaDownloadsSummary"></span><span id="mediaDownloadsCounts"></span></div>
         </section>
         <section class="media-panel" data-media-panel="favorites">
           <div class="media-search-row">
             <div class="media-search-toolbar">
               <span class="media-search-icon"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"></circle><path d="m20 20-3.5-3.5"></path></svg></span>
-              <input class="media-search-input" id="mediaFavoritesSearch" placeholder="搜索收藏内容" autocomplete="off" spellcheck="false" />
+              <input class="media-search-input" id="mediaFavoritesSearch" placeholder="在收藏中查找" aria-label="在收藏中查找" autocomplete="off" spellcheck="false" />
               <button class="media-search-clear" id="clearMediaFavoritesSearch" type="button" title="清空搜索">×</button>
             </div>
-            <span class="media-list-summary" id="mediaFavoritesSummary"></span>
+            <label class="media-type-filter"><svg viewBox="0 0 24 24"><path d="M3 5.5h18M6 12h12m-9 6.5h6"></path></svg><select data-media-filter="favorites" aria-label="筛选收藏文件类型"><option value="all">全部类型</option><option value="audio">音频</option><option value="video">视频</option><option value="image">图片</option></select><svg viewBox="0 0 24 24"><path d="m6.5 9 5.5 5.5L17.5 9"></path></svg></label>
+            <button class="media-library-tool" data-media-add-collection="favorites" type="button" title="新建收藏夹" aria-label="新建收藏夹"><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"></path></svg><span>新建收藏夹</span></button>
             <button class="media-batch-btn select-all" data-media-batch-select-all="favorites" type="button" hidden>全选</button>
             <div class="media-batch-actions" data-media-batch-actions="favorites">
               <button class="media-batch-btn" data-media-batch-cancel="favorites" type="button" hidden>取消</button>
-              <button class="media-batch-btn icon-only" data-media-batch-start="favorites" type="button" title="批量删除" aria-label="批量删除"><svg viewBox="0 0 24 24"><path d="M4 7h16"></path><path d="M9 7V4h6v3"></path><path d="M7 7l1 13h8l1-13"></path><path d="M10 11v5M14 11v5"></path></svg></button>
+              <button class="media-batch-btn media-library-tool" data-media-batch-start="favorites" type="button" title="批量管理" aria-label="批量管理"><svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="3"></rect><path d="m7.7 12.2 3 3.1 5.8-6.1"></path></svg><span>批量管理</span></button>
               <button class="media-batch-btn confirm" data-media-batch-confirm="favorites" type="button" hidden>确认删除</button>
             </div>
             <button class="media-icon-button" data-media-refresh type="button" title="刷新"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5"></path><path d="M4 17v-5h5"></path><path d="M6.1 9a7 7 0 0 1 11.7-2.6L20 8"></path><path d="m4 16 2.2 1.6A7 7 0 0 0 18 15"></path></svg></button>
           </div>
           <div class="media-list-meta-row">
-            <div class="media-collections-toolbar" data-media-collection-bar="favorites"><span>收藏夹</span><div class="media-collection-list" id="mediaFavoriteCollections"></div><button class="media-collection-add" data-media-add-collection="favorites" type="button" title="新建收藏夹">+</button></div>
+            <div class="media-collections-toolbar" data-media-collection-bar="favorites"><div class="media-collection-list" id="mediaFavoriteCollections"></div></div>
           </div>
+          <div class="media-table-head"><span>名称</span><span class="media-size">收藏夹</span><button class="media-date" type="button" data-media-sort="favorites" title="切换时间排序">收藏时间 <span>↓</span></button><span>操作</span></div>
           <div class="media-list-shell"><div class="media-list" id="mediaFavoritesList"></div></div>
+          <div class="media-list-footer"><span class="media-list-summary" id="mediaFavoritesSummary"></span><span id="mediaFavoritesCounts"></span></div>
         </section>
       </div>
     </section>
@@ -1443,6 +1408,7 @@
 <script src="src/attachment-paths.js"></script>
 <script src="src/note-order.js"></script>
 <script src="src/note-drag.js"></script>
+<script src="src/quick-records.js"></script>
 <script>
 const fallbackApi = createBrowserFallbackAPI();
 const api = createUnifiedAPI(window.nativeAPI, fallbackApi);
@@ -1505,7 +1471,11 @@ const state = {
     downloadPath:'',
     favoritePath:'',
     collections:{downloads:{video:[],audio:[]},favorites:{video:[],audio:[]}},
-    activeCollections:{downloads:{video:'',audio:''},favorites:{video:'',audio:''}},
+    localKinds:{downloads:'all',favorites:'all'},
+    activeCollections:{downloads:{},favorites:{all:null,video:null,audio:null}},
+    allCollectionKind:'all',
+    sort:{downloads:'latest',favorites:'custom'},
+    filtered:{downloads:null,favorites:null},
     loading:false,
     loaded:false,
     requestId:0,
@@ -1533,10 +1503,9 @@ const state = {
     renderVersion:0,
     virtualRanges:{downloads:{key:'',start:-1,end:-1},favorites:{key:'',start:-1,end:-1}},
     batchDelete:{
-      downloads:{video:{active:false,selectedPaths:new Set(),revision:0,busy:false},audio:{active:false,selectedPaths:new Set(),revision:0,busy:false}},
-      favorites:{video:{active:false,selectedPaths:new Set(),revision:0,busy:false},audio:{active:false,selectedPaths:new Set(),revision:0,busy:false}},
+      downloads:makeMediaBatchStates(),
+      favorites:makeMediaBatchStates(),
     },
-    localPlayer:{path:'',name:'',url:''},
     favoriteOrders:{},
     draggedFavoritePath:'',
     draggedFavoriteSourceCollection:'',
@@ -1635,9 +1604,15 @@ function colorCodeFromText(text=''){
 }
 function renderColorAwareText(text=''){
   const color=colorCodeFromText(text);
-  const label=escapeHtml(text);
+  const label=escapeHtml(cardTextPreview(text));
   if(!color) return `<div class="record-title">${label}</div>`;
   return `<div class="record-title color-code-row"><span class="color-swatch" aria-hidden="true"><span class="color-swatch-fill" style="background:${color}"></span></span><span class="color-code-text">${label}</span></div>`;
+}
+function cardTextPreview(text){
+  const value=String(text||'');
+  // Only the clamped 2–3 line card is shortened. Editors and clipboard
+  // operations always look up the original value by its stable id.
+  return value.length>640?value.slice(0,640)+'…':value;
 }
 function visibleNoteTitle(title=''){
   const value=String(title || '').trim();
@@ -1817,7 +1792,6 @@ function createBrowserFallbackAPI(){
     async clearMediaDownloadHistory(){ return {ok:true,cleared:0}; },
     async cancelMediaDownloadTask(){ return {ok:true}; },
     async setMediaDownloadTaskPaused(_taskId,paused=true){ return {ok:true,paused:!!paused}; },
-    async getLocalMediaPlaybackUrl(filePath){ return String(filePath||''); },
     async openMediaPortal(url){ return this.openExternal(url); },
     async resetMediaPortal(){ return {ok:true,requestId:Date.now()}; },
     async getBilibiliSessionStatus(){ return {authenticated:false,sessionFingerprint:''}; },
@@ -1869,7 +1843,7 @@ function createBrowserFallbackAPI(){
     async deleteInspiration(id){ const data=read(); data.inspirations=data.inspirations.filter(x=>x.id!==id); write(data); return data.inspirations; },
     async getSettings(){ return read().settings; },
     async saveSettings(settings){ const data=read(); data.settings={...data.settings,...settings}; write(data); return data.settings; },
-    async getUpdateState(){ return {status:'current',revision:0,currentVersion:'9.3.1',version:'',percent:0,message:'浏览器预览版不检查更新',portable:false,manualInstall:false,platform:'browser',supported:false,repositoryUrl:'https://github.com/wu798998264-crypto/xuannian'}; },
+    async getUpdateState(){ return {status:'current',revision:0,currentVersion:'9.3.4',version:'',percent:0,message:'浏览器预览版不检查更新',portable:false,manualInstall:false,platform:'browser',supported:false,repositoryUrl:'https://github.com/wu798998264-crypto/xuannian'}; },
     async checkForUpdates(){ return this.getUpdateState(); },
     async downloadUpdate(){ return this.getUpdateState(); },
     async installUpdate(){ return false; },
@@ -1925,11 +1899,11 @@ function createUnifiedAPI(nativeApi, fallback){
     copyFileToClipboard: (filePath,action,text)=> nativeApi.copyFileToClipboard ? nativeApi.copyFileToClipboard(filePath,action,text) : fallback.copyFileToClipboard(filePath,action,text),
     localizeAttachmentsForCopy: (attachments, scope)=> nativeApi.localizeAttachmentsForCopy ? nativeApi.localizeAttachmentsForCopy(attachments, scope) : fallback.localizeAttachmentsForCopy(attachments, scope),
     openExternal: (url)=> nativeApi.openExternal ? nativeApi.openExternal(url) : fallback.openExternal(url),
-    openPath: (filePath)=> nativeApi.openPath ? nativeApi.openPath(filePath) : fallback.openPath(filePath),
+    openPath: (filePath,taskId)=> nativeApi.openPath ? nativeApi.openPath(filePath,taskId) : fallback.openPath(filePath),
     showItemInFolder: (filePath)=> nativeApi.showItemInFolder ? nativeApi.showItemInFolder(filePath) : fallback.showItemInFolder(filePath),
-    showFileContextMenu: (filePath)=> nativeApi.showFileContextMenu ? nativeApi.showFileContextMenu(filePath) : fallback.showFileContextMenu(filePath),
+    showFileContextMenu: (filePath,taskId)=> nativeApi.showFileContextMenu ? nativeApi.showFileContextMenu(filePath,taskId) : fallback.showFileContextMenu(filePath),
     showItemContextMenu: (kind,options)=> nativeApi.showItemContextMenu ? nativeApi.showItemContextMenu(kind,options) : fallback.showItemContextMenu(kind,options),
-    startFileDrag: (filePath)=> nativeApi.startFileDrag ? nativeApi.startFileDrag(filePath) : fallback.startFileDrag(filePath),
+    startFileDrag: (filePath,taskId)=> nativeApi.startFileDrag ? nativeApi.startFileDrag(filePath,taskId) : fallback.startFileDrag(filePath),
     setNativeTheme: (theme)=> nativeApi.setNativeTheme ? nativeApi.setNativeTheme(theme) : fallback.setNativeTheme(theme),
     getFileThumbnail: (filePath,size)=> nativeApi.getFileThumbnail ? nativeApi.getFileThumbnail(filePath,size) : fallback.getFileThumbnail(filePath,size),
     getFileSearchStatus: ()=> nativeApi.getFileSearchStatus ? nativeApi.getFileSearchStatus() : fallback.getFileSearchStatus(),
@@ -1956,7 +1930,7 @@ function createUnifiedAPI(nativeApi, fallback){
     moveLocalMedia: (filePath,location,collection)=> nativeApi.moveLocalMedia ? nativeApi.moveLocalMedia(filePath,location,collection) : fallback.moveLocalMedia(filePath,location,collection),
     deleteLocalMedia: (filePath,location)=> nativeApi.deleteLocalMedia ? nativeApi.deleteLocalMedia(filePath,location) : fallback.deleteLocalMedia(filePath,location),
     deleteLocalMediaBatch: (filePaths,location)=> nativeApi.deleteLocalMediaBatch ? nativeApi.deleteLocalMediaBatch(filePaths,location) : fallback.deleteLocalMediaBatch(filePaths,location),
-    deleteMediaDownloadHistoryItem: (taskId)=> nativeApi.deleteMediaDownloadHistoryItem ? nativeApi.deleteMediaDownloadHistoryItem(taskId) : fallback.deleteMediaDownloadHistoryItem(taskId),
+    deleteMediaDownloadHistoryItem: (taskId,recordOnly)=> nativeApi.deleteMediaDownloadHistoryItem ? nativeApi.deleteMediaDownloadHistoryItem(taskId,recordOnly) : fallback.deleteMediaDownloadHistoryItem(taskId),
     clearMediaDownloadHistory: ()=> nativeApi.clearMediaDownloadHistory ? nativeApi.clearMediaDownloadHistory() : fallback.clearMediaDownloadHistory(),
     cancelMediaDownloadTask: (taskId)=> nativeApi.cancelMediaDownloadTask ? nativeApi.cancelMediaDownloadTask(taskId) : fallback.cancelMediaDownloadTask(taskId),
     setMediaDownloadTaskPaused: (taskId,paused=true)=> nativeApi.setMediaDownloadTaskPaused ? nativeApi.setMediaDownloadTaskPaused(taskId,paused) : fallback.setMediaDownloadTaskPaused(taskId,paused),
@@ -2066,7 +2040,15 @@ async function init(){
     renderUpdateNav();
     if($('#modalBox [data-update-dialog]')) showUpdateDialog();
   });
-  window.nativeAPI?.onClipboardRecords?.((records)=>{
+  let clipboardVersion=0;
+  window.nativeAPI?.onClipboardRecords?.((packet)=>{
+    if(packet?.version<=clipboardVersion) return;
+    const records=Array.isArray(packet)?packet:window.XuanNianQuickRecords.merge(state.records,clipboardVersion,packet);
+    if(packet?.version) clipboardVersion=packet.version;
+    if(!records){
+      requestApplicationDataRefresh();
+      return;
+    }
     const previousTopId=state.records[0]?.id||state.lastNativeRecordId;
     state.records=records;
     const nextTopId=state.records[0]?.id||'';
@@ -2082,6 +2064,7 @@ async function init(){
   let dataRefreshInFlight=false;
   let dataRefreshQueued=false;
   const refreshApplicationData=async()=>{
+    const versionBeforeLoad=clipboardVersion;
     const [records,noteProjects,notes,stickyProjects,stickyNotes,inspirationCategories,inspirations] = await Promise.all([
       api.getRecords(),
       api.getNoteProjects(),
@@ -2091,7 +2074,7 @@ async function init(){
       api.getInspirationCategories(),
       api.getInspirations(),
     ]);
-    state.records=records;
+    if(clipboardVersion===versionBeforeLoad) state.records=records;
     state.noteProjects=noteProjects;
     state.notes=notes;
     state.stickyProjects=stickyProjects;
@@ -2119,6 +2102,7 @@ async function init(){
   };
   window.nativeAPI?.onDataRefresh?.(requestApplicationDataRefresh);
   window.nativeAPI?.onStickyPinState?.((ids)=>{
+    if(ids.length===state.pinnedStickyIds.size&&ids.every(id=>state.pinnedStickyIds.has(id))) return;
     state.pinnedStickyIds=new Set(ids || []);
     if(state.view==='notes') renderNotes();
     if(state.view==='clipboard') renderClipboard();
@@ -2140,7 +2124,12 @@ async function init(){
   });
   window.nativeAPI?.onMediaDownloadsChanged?.((payload)=>{
     if(payload?.message) toast(payload.message);
-    if(state.view==='media') refreshMediaLibrary({quiet:true});
+    if(['deleted','batch-deleted'].includes(payload?.status)){
+      const deleted=new Set(payload.paths||[payload.path]);
+      state.media.downloadTasks=state.media.downloadTasks.filter(task=>task.status!=='completed'||!deleted.has(task.path));
+      renderMediaDownloadBubble();
+    }
+    if(state.view==='media') refreshMediaLibrary({quiet:true,force:true});
   });
   window.nativeAPI?.onMediaDownloadProgress?.((task)=>{
     updateMediaDownloadTask(task);
@@ -2201,6 +2190,7 @@ async function init(){
   });
   window.nativeAPI?.onMediaMusicResults?.(applyMediaMusicResults);
   window.nativeAPI?.onMediaMusicPreviewReady?.((payload)=>{
+    if(state.media.musicPreview.index<0) return;
     const activeRequestId=Number(state.media.musicPreview.requestId||0);
     if(activeRequestId&&payload?.requestId&&Number(payload.requestId)!==activeRequestId) return;
     if(state.media.musicPreview.resultUrl&&payload?.resultUrl&&String(payload.resultUrl)!==state.media.musicPreview.resultUrl) return;
@@ -2215,7 +2205,10 @@ async function init(){
     };
     renderMediaPortalWorkspace();
     if(payload?.ok){
-      requestAnimationFrame(()=>$('#mediaMusicResults audio[data-music-preview-audio]')?.play().catch(()=>{}));
+      const readyPreview=state.media.musicPreview;
+      requestAnimationFrame(()=>{
+        if(state.media.musicPreview===readyPreview&&state.media.kind==='audio'&&state.media.tab==='portal'&&state.view==='media') $('#mediaMusicPlayerAudio')?.play().catch(()=>{});
+      });
     }else{
       toast(mediaPortalFailureMessage(payload?.reason||'preview-unavailable','audio'));
     }
@@ -2419,41 +2412,24 @@ function bindEvents(){
   });
   $('#clearStickySearch').addEventListener('click', ()=>{ $('#stickySearch').value=''; renderStickyNotes(); });
   $('#mediaNav')?.addEventListener('click',event=>{
-    const button=event.target.closest('[data-media-tab]');
-    if(button) setMediaTab(button.dataset.mediaTab);
-  });
-  $('#mediaKindHome')?.addEventListener('click',()=>{
-    setMediaKindMenuExpanded(false);
-    setMediaTab('portal');
-  });
-  $('#mediaKindToggle')?.addEventListener('click',event=>{
-    event.stopPropagation();
-    setMediaKindMenuExpanded($('#mediaKindToggle')?.getAttribute('aria-expanded')!=='true');
-  });
-  $('#mediaKindTabs')?.addEventListener('click',event=>{
-    const button=event.target.closest('[data-media-kind]');
+    const button=event.target.closest('.media-tab');
     if(!button) return;
-    setMediaKind(button.dataset.mediaKind);
-    setMediaKindMenuExpanded(false);
+    if(button.dataset.mediaKind) setMediaKind(button.dataset.mediaKind);
+    else setMediaTab(button.dataset.mediaTab);
   });
-  $('#mediaKindToggle')?.addEventListener('keydown',event=>{
-    if(!['ArrowDown','ArrowUp','Enter',' '].includes(event.key)) return;
-    event.preventDefault();
-    setMediaKindMenuExpanded(true);
-    const options=$$('#mediaKindMenu [data-media-kind]');
-    (options.find(option=>option.dataset.mediaKind===state.media.kind)||options[0])?.focus();
-  });
-  $('#mediaKindMenu')?.addEventListener('keydown',event=>{
-    const options=$$('#mediaKindMenu [data-media-kind]');
-    const index=options.indexOf(document.activeElement);
-    if(event.key==='Escape'){
-      event.preventDefault();
-      setMediaKindMenuExpanded(false);
-      $('#mediaKindToggle')?.focus();
-    }else if(['ArrowDown','ArrowUp'].includes(event.key)&&options.length){
-      event.preventDefault();
-      options[(index+(event.key==='ArrowDown'?1:-1)+options.length)%options.length].focus();
-    }
+  $$('[data-media-filter]').forEach(select=>select.addEventListener('change',()=>{
+    setMediaLocalKind(select.dataset.mediaFilter,select.value);
+  }));
+  $$('[data-media-sort]').forEach(button=>button.addEventListener('click',()=>{
+    const tab=button.dataset.mediaSort;
+    const order=state.media.sort[tab];
+    state.media.sort[tab]=order==='latest'?'oldest':(order==='oldest'&&tab==='favorites'?'custom':'latest');
+    resetMediaListViewport(tab);
+    renderMediaList(tab,{force:true});
+  }));
+  $('#mediaOpenDownloads')?.addEventListener('click',async()=>{
+    const folder=state.media.downloadPath;
+    if(!folder||!await api.openPath(folder)) toast('下载目录暂时无法打开');
   });
   $('#mediaVideoInput')?.addEventListener('input',()=>{
     syncMediaLaunchClearButtons();
@@ -2492,6 +2468,13 @@ function bindEvents(){
   });
   $('#mediaClearMusicInput')?.addEventListener('click',()=>clearMediaLaunchInput('audio'));
   $('#mediaSearchMusic')?.addEventListener('click',searchMediaMusic);
+  for(const eventName of ['play','pause','ended']){
+    $('#mediaMusicPlayerAudio')?.addEventListener(eventName,syncMusicPreviewButtons);
+  }
+  $('#mediaMusicPlayerClose')?.addEventListener('click',()=>{
+    state.media.musicPreview={status:'idle',requestId:-1,index:-1,resultUrl:'',previewUrl:'',error:''};
+    renderMediaPortalWorkspace();
+  });
   $('#mediaMusicResults')?.addEventListener('click',event=>{
     const preview=event.target.closest('[data-music-preview]');
     if(preview){
@@ -2500,6 +2483,11 @@ function bindEvents(){
     }
     const action=event.target.closest('[data-music-action]');
     if(action){
+      if(action.hasAttribute('data-task-active')){
+        event.stopPropagation();
+        setMediaTasksExpanded(true);
+        return;
+      }
       handleMediaMusicResultAction(Number(action.dataset.musicIndex),action.dataset.musicAction);
       return;
     }
@@ -2523,7 +2511,6 @@ function bindEvents(){
     const row=event.target.closest('.media-music-result[data-music-index]');
     if(row) previewMediaMusicVersion(Number(row.dataset.musicIndex));
   });
-  $('#mediaLocalPlayerClose')?.addEventListener('click',closeMediaLocalPlayer);
   $('#mediaDownloadsSearch')?.addEventListener('input',()=>{ resetMediaListViewport('downloads'); renderMediaList('downloads',{force:true}); });
   $('#mediaFavoritesSearch')?.addEventListener('input',()=>{ resetMediaListViewport('favorites'); renderMediaList('favorites',{force:true}); });
   $('#clearMediaDownloadsSearch')?.addEventListener('click',()=>{
@@ -2547,11 +2534,20 @@ function bindEvents(){
   $('#mediaMusicVerificationOpen')?.addEventListener('click',showMediaMusicVerification);
   $('#mediaDownloadToggle')?.addEventListener('click',event=>{
     event.stopPropagation();
-    state.media.downloadsExpanded=!state.media.downloadsExpanded;
-    renderMediaDownloadBubble();
+    setMediaTasksExpanded(!state.media.downloadsExpanded);
+  });
+  for(const id of ['#mediaTaskScrim','#mediaDownloadClose']){
+    $(id)?.addEventListener('click',()=>setMediaTasksExpanded(false,true));
+  }
+  document.addEventListener('keydown',event=>{
+    if(event.key==='Escape'&&state.media.downloadsExpanded&&!$('#modalBackdrop').classList.contains('show')){
+      event.preventDefault();
+      setMediaTasksExpanded(false,true);
+    }
   });
   $('#mediaDownloadTaskList')?.addEventListener('click',handleMediaDownloadTaskClick);
   $('#mediaDownloadTaskList')?.addEventListener('dblclick',handleMediaDownloadTaskDoubleClick);
+  $('#mediaDownloadTaskList')?.addEventListener('dragstart',handleMediaDownloadTaskDragStart);
   $('#mediaDownloadTaskList')?.addEventListener('contextmenu',handleMediaDownloadTaskContextMenu);
   $('#mediaDownloadViewAll')?.addEventListener('click',event=>{
     event.preventDefault();
@@ -2565,9 +2561,9 @@ function bindEvents(){
   });
   $$('[data-media-refresh]').forEach(button=>button.addEventListener('click',()=>refreshMediaLibrary()));
   $$('[data-media-collection-bar]').forEach(bar=>bar.addEventListener('click',event=>{
-    const button=event.target.closest('[data-media-collection]');
+    const button=event.target.closest('[data-media-collection],[data-media-all-folders]');
     if(!button) return;
-    setActiveMediaCollection(bar.dataset.mediaCollectionBar,button.dataset.mediaCollection||'');
+    setActiveMediaCollection(bar.dataset.mediaCollectionBar,button.hasAttribute('data-media-all-folders')?null:button.dataset.mediaCollection,button.dataset.folderKind);
   }));
   $$('[data-media-collection-bar]').forEach(bar=>bar.addEventListener('contextmenu',event=>handleMediaCollectionContextMenu(event,bar.dataset.mediaCollectionBar)));
   $$('[data-media-add-collection]').forEach(button=>button.addEventListener('click',()=>createMediaCollectionFor(button.dataset.mediaAddCollection)));
@@ -2593,9 +2589,6 @@ function bindEvents(){
   $$('[data-media-batch-select-all]').forEach(button=>button.addEventListener('click',()=>toggleMediaBatchSelectAll(button.dataset.mediaBatchSelectAll)));
   $$('[data-media-batch-cancel]').forEach(button=>button.addEventListener('click',()=>cancelMediaBatchDelete(button.dataset.mediaBatchCancel)));
   $$('[data-media-batch-confirm]').forEach(button=>button.addEventListener('click',()=>confirmMediaBatchDelete(button.dataset.mediaBatchConfirm)));
-  document.addEventListener('click',event=>{
-    if(!event.target.closest('#mediaKindTabs')) setMediaKindMenuExpanded(false);
-  });
   document.addEventListener('dragleave',handleMediaFavoriteWindowDragLeave);
   $('#closeAllStickyBtn').addEventListener('click', async()=>{
     const result=await api.closeAllStickyNotes();
@@ -2857,8 +2850,7 @@ function bindEvents(){
     if(!e.target.closest('.menu-wrap')) $$('.menu-wrap').forEach(w=>w.classList.remove('open'));
     if(!e.target.closest('.shot-actions')) $$('.shot-actions').forEach(w=>w.classList.remove('open'));
     if(!e.target.closest('#mediaDownloadBubble')&&state.media.downloadsExpanded){
-      state.media.downloadsExpanded=false;
-      renderMediaDownloadBubble();
+      setMediaTasksExpanded(false);
     }
   });
   if(!window.nativeAPI?.onClipboardRecords){
@@ -3821,26 +3813,50 @@ function normalizeMediaDownloadHistory(items=[]){
     .sort((left,right)=>right.updatedAt-left.updatedAt);
 }
 
-async function openAllMediaDownloads(){
-  state.media.downloadsExpanded=false;
-  state.media.tab='downloads';
+function setMediaTasksExpanded(expanded,restoreFocus=false){
+  state.media.downloadsExpanded=!!expanded;
+  $('.media-panels').inert=!!expanded;
   renderMediaDownloadBubble();
+  syncMediaBrowserBounds();
+  if(expanded){
+    $('#mediaDownloadClose')?.focus({preventScroll:true});
+    if(state.media.downloadTasks.some(task=>task.status==='completed')) refreshMediaLibrary({quiet:true,passive:true});
+  }
+  else if(restoreFocus) $('#mediaDownloadToggle')?.focus({preventScroll:true});
+}
+
+async function openAllMediaDownloads(){
+  setMediaTasksExpanded(false);
+  $('#mediaDownloadsSearch').value='';
+  setMediaLocalKind('downloads','all');
+  state.media.tab='downloads';
   if(state.view==='media') setMediaTab('downloads');
   else await switchView('media',{skipCoach:true});
 }
 
-function renderMediaDownloadBubble(){
+function mediaDownloadProgress(task){
+  const taskPercent=task.totalBytes>0?Math.round((Number(task.receivedBytes||0)/Number(task.totalBytes))*100):Number(task.percent||0);
+  const knownSize=Math.max(Number(task.totalBytes||0),Number(task.receivedBytes||0));
+  const statusLabel=task.status==='completed'&&task.available===false?'文件已移动或删除':mediaDownloadStatusLabel(task.status);
+  const detail=task.status==='downloading'&&task.totalBytes
+    ?`${formatFileSize(task.receivedBytes)} / ${formatFileSize(task.totalBytes)}`
+    :`${statusLabel}${knownSize?` · ${formatFileSize(knownSize)}`:''}`;
+  const value=Math.max(0,Math.min(100,task.status==='completed'?100:taskPercent));
+  return {value,detail};
+}
+
+function renderMediaDownloadBubble(progressOnly=false){
   const tasks=state.media.downloadTasks||[];
   const active=tasks.filter(task=>['queued','preparing','downloading','paused','interrupted','external'].includes(task.status));
   const external=active.filter(task=>task.status==='external');
   const completed=tasks.filter(task=>task.status==='completed');
   const bubble=$('#mediaDownloadBubble');
   if(!bubble) return;
-  bubble.classList.toggle('active',tasks.length>0);
+  bubble.classList.toggle('active',active.length>0);
   bubble.classList.toggle('open',!!state.media.downloadsExpanded);
   $('#mediaDownloadToggle')?.setAttribute('aria-expanded',String(!!state.media.downloadsExpanded));
   const count=$('#mediaDownloadCount');
-  if(count) count.textContent=String(active.length||tasks.length||0);
+  if(count) count.textContent=String(active.length||0);
   const weightedTotal=active.reduce((sum,task)=>sum+Number(task.totalBytes||0),0);
   const weightedReceived=active.reduce((sum,task)=>sum+Math.min(Number(task.receivedBytes||0),Number(task.totalBytes||0)),0);
   const percent=weightedTotal>0?Math.round((weightedReceived/weightedTotal)*100):(active.length?Math.round(active.reduce((sum,task)=>sum+Number(task.percent||0),0)/active.length):0);
@@ -3850,23 +3866,53 @@ function renderMediaDownloadBubble(){
   const clearButton=$('#mediaDownloadClear');
   if(clearButton) clearButton.hidden=completed.length===0;
   const list=$('#mediaDownloadTaskList');
-  if(!list) return;
-  list.innerHTML=tasks.length?tasks.map(task=>{
-    const taskPercent=task.totalBytes>0?Math.round((Number(task.receivedBytes||0)/Number(task.totalBytes))*100):Number(task.percent||0);
-    const knownSize=Math.max(Number(task.totalBytes||0),Number(task.receivedBytes||0));
-    const statusLabel=mediaDownloadStatusLabel(task.status);
-    const detail=task.status==='downloading'&&task.totalBytes
-      ?`${formatFileSize(task.receivedBytes)} / ${formatFileSize(task.totalBytes)}`
-      :`${statusLabel}${knownSize?` · ${formatFileSize(knownSize)}`:''}`;
+  if(!list||!state.media.downloadsExpanded) return;
+  if(progressOnly){
+    // Keep the pause button under the pointer and preserve keyboard focus.
+    // Updating a few byte counts must not recreate the entire history.
+    for(const task of active){
+      if(task.status!=='downloading') continue;
+      const row=list.querySelector('[data-download-task-id="'+CSS.escape(String(task.id))+'"]');
+      if(!row) continue;
+      const {value,detail}=mediaDownloadProgress(task);
+      const track=row.querySelector('.media-download-track');
+      const percent=row.querySelector('strong');
+      if(!track||!percent) continue;
+      const status=row.querySelector('.media-download-task-status');
+      if(status.textContent!==detail) status.textContent=detail;
+      if(track.getAttribute('aria-valuenow')!==String(value)){
+        track.setAttribute('aria-valuenow',String(value));
+        track.firstElementChild.style.width=value+'%';
+        percent.textContent=value+'%';
+      }
+    }
+    list._markup=null;
+    return;
+  }
+  const pending=tasks.filter(task=>task.status!=='completed');
+  const renderTask=task=>{
+    const {value,detail}=mediaDownloadProgress(task);
     const pausable=['downloading','paused'].includes(task.status);
     const pauseTitle=task.status==='paused'?'继续下载':'暂停下载';
     const pauseIcon=task.status==='paused'?'play':'pause';
+    const canDrag=task.status==='completed'&&!!task.path&&task.available!==false;
     const removable=(task.status==='completed'&&task.path)||['queued','paused','interrupted'].includes(task.status);
-    const deleteTitle=task.status==='completed'?'删除已下载文件':(task.status==='queued'?'取消排队':(task.status==='paused'?'删除已暂停任务':'删除等待重试任务'));
+    const deleteTitle=task.status==='completed'?(canDrag?'删除已下载文件':'移除失效记录'):(task.status==='queued'?'取消排队':(task.status==='paused'?'删除已暂停任务':'删除等待重试任务'));
     const pauseAction=pausable?`<button class="media-download-task-action media-download-task-pause" type="button" data-download-task-pause="${escapeHtml(task.id)}" title="${pauseTitle}" aria-label="${pauseTitle}">${iconSvg(pauseIcon)}</button>`:'';
     const deleteAction=removable?`<button class="media-download-task-action media-download-task-delete" type="button" data-download-task-delete="${escapeHtml(task.id)}" title="${deleteTitle}" aria-label="${deleteTitle}"><svg viewBox="0 0 24 24"><path d="M4 7h16"></path><path d="M9 7V4h6v3"></path><path d="m7 7 1 13h8l1-13"></path></svg></button>`:'';
-    return `<div class="media-download-task" data-download-task-id="${escapeHtml(task.id)}"><div class="media-download-task-head"><span class="media-download-task-name" title="${escapeHtml(task.name||'下载任务')}">${escapeHtml(task.name||'下载任务')}</span><span class="media-download-task-status">${escapeHtml(detail)}</span>${pauseAction}${deleteAction}</div><div class="media-download-track"><span style="width:${Math.max(0,Math.min(100,task.status==='completed'?100:taskPercent))}%"></span></div></div>`;
-  }).join(''):'<div class="media-download-empty">暂无下载任务</div>';
+    const file=task.path||task.name||'';
+    const kind=/\.lrc$/i.test(file)?'lyrics':task.kind==='image'||/\.(?:jpe?g|png|webp|gif|bmp|tiff?|avif|heic|heif)$/i.test(file)?'image'
+      :task.kind==='audio'||/\.(?:mp3|m4a|flac|wav|aac|oga|ogg|opus|wma|aiff|ape)$/i.test(file)||task.sourceUrl?.includes('gequbao')?'audio':'video';
+    const progress=task.status==='completed'?'':`<div class="media-download-track" role="progressbar" aria-label="下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${value}"><span style="width:${value}%"></span></div>`;
+    return `<div class="media-download-task" draggable="${canDrag}" ${canDrag?'title="可拖到桌面、文件夹或聊天窗口，双击打开文件"':''} data-download-task-id="${escapeHtml(task.id)}"><div class="media-download-task-head"><span class="media-kind ${kind}">${mediaKindIcon(kind)}</span><div class="media-task-copy"><span class="media-download-task-name" title="${escapeHtml(task.name||'下载任务')}">${escapeHtml(task.name||'下载任务')}</span><span class="media-download-task-status">${escapeHtml(detail)}</span></div>${task.status==='downloading'?`<strong>${value}%</strong>`:''}${pauseAction}${deleteAction}</div>${progress}</div>`;
+  };
+  const markup=tasks.length?pending.map(renderTask).join('')+(completed.length?'<div class="media-task-section">最近完成</div>'+completed.map(renderTask).join(''):''):'<div class="media-download-empty">暂无下载任务</div>';
+  if(list._markup!==markup){
+    const pos=list.scrollTop;
+    list._markup=markup;
+    list.innerHTML=markup;
+    list.scrollTop=pos;
+  }
 }
 
 function updateMediaDownloadTask(task){
@@ -3886,7 +3932,9 @@ function updateMediaDownloadTask(task){
   }
   const existing=state.media.downloadTasks.find(item=>item.id===task.id)||{};
   const next={...existing,...task,updatedAt:Number(task.updatedAt||Date.now())};
-  state.media.downloadTasks=[next,...state.media.downloadTasks.filter(item=>item.id!==task.id)];
+  if(existing.id&&existing.status===next.status){
+    state.media.downloadTasks[state.media.downloadTasks.indexOf(existing)]=next;
+  }else state.media.downloadTasks=[next,...state.media.downloadTasks.filter(item=>item.id!==task.id)];
   clearTimeout(mediaDownloadRemovalTimers.get(task.id));
   mediaDownloadRemovalTimers.delete(task.id);
   if(['cancelled','error'].includes(task.status)){
@@ -3897,8 +3945,12 @@ function updateMediaDownloadTask(task){
     },8000);
     mediaDownloadRemovalTimers.set(task.id,timer);
   }
-  if(task.status==='completed'&&state.view==='media') refreshMediaLibrary({quiet:true});
-  renderMediaDownloadBubble();
+  if(task.status==='completed'&&state.view==='media'&&state.media.tab!=='portal') refreshMediaLibrary({quiet:true});
+  if(existing.status!==task.status&&next.sourceUrl) syncMusicDownloadButtons();
+  if(existing.status==='downloading'&&task.status==='downloading'&&existing.name===next.name&&existing.kind===next.kind){
+    if(!state.renderFrames['media-download-progress']) scheduleRenderFrame('media-download-progress',()=>renderMediaDownloadBubble(true));
+  }
+  else renderMediaDownloadBubble();
 }
 
 function mediaDownloadTaskById(taskId){
@@ -3920,9 +3972,9 @@ async function deleteMediaDownloadTask(taskId){
     return;
   }
   if(task.status!=='completed') return;
-  const confirmed=await showConfirmModal({title:'删除已下载文件',message:`确定删除「${task.name||'这个文件'}」吗？文件会移入系统回收站。`,confirmText:'删除',danger:true});
+  const confirmed=task.available===false||await showConfirmModal({title:'删除已下载文件',message:`确定删除「${task.name||'这个文件'}」吗？文件会移入系统回收站。`,confirmText:'删除',danger:true});
   if(!confirmed) return;
-  const result=await api.deleteMediaDownloadHistoryItem(task.id);
+  const result=await api.deleteMediaDownloadHistoryItem(task.id,task.available===false);
   if(!result?.ok){ toast(result?.reason||'删除失败'); return; }
   state.media.downloadTasks=state.media.downloadTasks.filter(item=>item.id!==task.id);
   renderMediaDownloadBubble();
@@ -3967,6 +4019,16 @@ function handleMediaDownloadTaskClick(event){
   else deleteMediaDownloadTask(deleteButton.dataset.downloadTaskDelete);
 }
 
+function handleMediaDownloadTaskDragStart(event){
+  const row=event.target.closest('[data-download-task-id]');
+  const task=mediaDownloadTaskById(row?.dataset.downloadTaskId);
+  if(event.target.closest('button')||task?.status!=='completed'||!task.path||task.available===false){
+    event.preventDefault();
+    return;
+  }
+  beginNativeFileDrag(event,task.path,row,task.id);
+}
+
 async function handleMediaDownloadTaskDoubleClick(event){
   if(event.target.closest('[data-download-task-delete],[data-download-task-pause]')) return;
   const row=event.target.closest('[data-download-task-id]');
@@ -3974,8 +4036,7 @@ async function handleMediaDownloadTaskDoubleClick(event){
   if(!task?.path||task.status!=='completed') return;
   event.preventDefault();
   event.stopPropagation();
-  const opened=await api.openPath(task.path);
-  if(!opened) toast('文件已被移动或删除');
+  await openMediaFile(task.path,task.id);
 }
 
 async function handleMediaDownloadTaskContextMenu(event){
@@ -3984,7 +4045,7 @@ async function handleMediaDownloadTaskContextMenu(event){
   if(!task?.path||task.status!=='completed') return;
   event.preventDefault();
   event.stopPropagation();
-  const shown=await api.showFileContextMenu(task.path);
+  const shown=await api.showFileContextMenu(task.path,task.id);
   if(!shown) toast('文件已被移动或删除');
 }
 
@@ -4141,6 +4202,7 @@ function renderMediaManualPortal(){
     music.setAttribute('aria-hidden','false');
     music.tabIndex=0;
     music.classList.toggle('active',manual.kind==='audio'&&state.media.browserVisible);
+    $('#mediaMusicManualLabel').textContent=manual.kind==='audio'&&state.media.browserVisible?'收起原网页':'查看原网页';
   }
 }
 
@@ -4339,7 +4401,7 @@ async function clearMediaLaunchInput(kind='video'){
   syncMediaLaunchClearButtons();
   if(audio){
     if(!state.media.preparingMusicOperation) closeMediaMusicVerification();
-    $$('#mediaMusicResults audio').forEach(element=>element.pause());
+    $('#mediaMusicPlayerAudio')?.pause();
     state.media.musicSearchGeneration=Number(state.media.musicSearchGeneration||0)+1;
     state.media.musicOperation=null;
     state.media.musicSearch={status:'idle',requestId:-1,query:'',results:[],error:''};
@@ -4539,7 +4601,7 @@ async function searchMediaMusic(){
   const requestFloor=Math.max(Number(state.media.musicRequestWatermark||0),Number(state.media.musicSearch.requestId||0));
   if(!state.media.preparingMusicOperation) closeMediaMusicVerification();
   state.media.musicOperation={mode:'music-search',requestId:0,requestFloor,url:''};
-  $('#mediaMusicResults audio')?.pause();
+  $('#mediaMusicPlayerAudio')?.pause();
   state.media.musicSearch={status:'searching',requestId:0,requestFloor,query:keyword,results:[],error:''};
   state.media.musicPreview={status:'idle',requestId:0,index:-1,resultUrl:'',previewUrl:'',error:''};
   clearMediaManualPortal('audio');
@@ -4570,12 +4632,12 @@ async function previewMediaMusicVersion(index){
   if(!result) return;
   const current=state.media.musicPreview||{};
   if(current.index===index&&current.status==='ready'){
-    const audio=$('#mediaMusicResults audio[data-music-preview-audio]');
+    const audio=$('#mediaMusicPlayerAudio');
     if(!audio) return;
     if(audio.paused) audio.play().catch(()=>toast('试听播放失败，请检查网络')); else audio.pause();
     return;
   }
-  $$('#mediaMusicResults audio').forEach(audio=>audio.pause());
+  $('#mediaMusicPlayerAudio')?.pause();
   state.media.musicPreview={status:'loading',requestId:0,index,resultUrl:String(result.url||''),previewUrl:'',error:''};
   const operation={mode:'music-preview',requestId:0,requestFloor:Number(state.media.musicRequestWatermark||0),url:String(result.url||'')};
   if(!state.media.preparingMusicOperation) closeMediaMusicVerification();
@@ -4804,23 +4866,90 @@ function renderMediaPortalWorkspace(){
     musicAddress.title=search.status==='error'?musicAddress.textContent:'';
   }
   if(musicResults){
-    musicResults.hidden=!(search.status==='ready'&&results.length);
-    musicResults.innerHTML=results.map((item,index)=>{
-      const preview=state.media.musicPreview?.index===index?state.media.musicPreview:null;
-      const lyricsPending=mediaMusicLyricsPending.has(String(item.url||''));
-      return `<div class="media-music-result" data-music-index="${index}" title="双击试听">
+    const ready=search.status==='ready'&&results.length>0;
+    musicResults.hidden=!ready;
+    $('#mediaMusicHeading').hidden=!ready;
+    $('#mediaMusicTotal').textContent=results.length+' 首';
+    if(musicResults._results!==search.results){
+      musicResults._results=search.results;
+      musicResults.scrollTop=0;
+      musicResults.innerHTML=results.map((item,index)=>`<div class="media-music-result" data-music-index="${index}" title="双击试听">
+        <span class="media-track-number">${String(index+1).padStart(2,'0')}</span>
+        <button class="media-music-preview-button" type="button" data-music-preview="${index}" title="试听" aria-label="试听">${iconSvg('play')}</button>
         <div class="media-music-result-main"><strong>${escapeHtml(item.title||item.label||'未命名歌曲')}</strong><span>${escapeHtml(item.artist||'未知歌手')}</span></div>
         <div class="media-music-result-actions">
-          <button class="media-music-preview-button${preview?' active':''}" type="button" data-music-preview="${index}" title="${preview?.status==='ready'?'播放或暂停试听':'试听'}" aria-label="试听"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"></path></svg></button>
-          <button class="media-music-lyrics-button" type="button" data-music-action="lyrics" data-music-index="${index}"${lyricsPending?' disabled':''}>${lyricsPending?'下载中…':'下载歌词'}</button>
-          <button class="ghost-btn" type="button" data-music-action="download" data-music-index="${index}">下载</button>
+          <button class="media-music-lyrics-button" type="button" data-music-action="lyrics" data-music-index="${index}">下载歌词</button>
+          <button class="ghost-btn" type="button" data-music-action="download" data-music-index="${index}"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"></path></svg><span>下载</span></button>
           <button class="black-btn media-music-favorite-button" type="button" data-music-action="favorite" data-music-index="${index}" title="下载并收藏" aria-label="下载并收藏">${iconSvg('bookmark')}</button>
         </div>
-        ${preview?`<div class="media-music-preview${preview.status==='error'?' error':''}">${preview.status==='ready'&&preview.previewUrl?`<audio data-music-preview-audio controls controlslist="nodownload noremoteplayback" preload="metadata" src="${escapeHtml(preview.previewUrl)}"></audio>`:`<span>${preview.status==='loading'?'正在准备试听…':escapeHtml(mediaPortalFailureMessage(preview.error||'preview-unavailable','audio'))}</span>`}</div>`:''}
-      </div>`;
-    }).join('');
+      </div>`).join('');
+    }
+    const preview=state.media.musicPreview;
+    const current=ready&&preview.index>=0?results[preview.index]:null;
+    const player=$('#mediaMusicPlayer');
+    const audio=$('#mediaMusicPlayerAudio');
+    const status=$('#mediaMusicPlayerStatus');
+    player.hidden=!current;
+    const url=current&&preview.status==='ready'?preview.previewUrl:'';
+    if((audio.getAttribute('src')||'')!==url){
+      audio.pause();
+      if(url) audio.src=url;
+      else audio.removeAttribute('src');
+      audio.load();
+    }
+    if(current){
+      $('#mediaMusicPlayerName').textContent=current.title||current.label||'试听';
+      $('#mediaMusicPlayerArtist').textContent=current.artist||'未知歌手';
+      audio.hidden=!url;
+      status.hidden=!!url;
+      status.textContent=url?'':(preview.status==='loading'?'正在准备试听…':mediaPortalFailureMessage(preview.error||'preview-unavailable','audio'));
+      player.classList.toggle('error',preview.status==='error');
+    }
+    syncMusicPreviewButtons();
+    syncMusicDownloadButtons();
   }
   renderMediaAutomationProgress();
+}
+
+function syncMusicPreviewButtons(){
+  const current=state.media.musicPreview;
+  const audio=$('#mediaMusicPlayerAudio');
+  for(const row of $$('#mediaMusicResults .media-music-result')){
+    const active=Number(row.dataset.musicIndex)===current.index;
+    const playing=active&&current.status==='ready'&&!audio.paused;
+    row.classList.toggle('audition',active);
+    const button=row.querySelector('[data-music-preview]');
+    button.classList.toggle('active',active);
+    const label=playing?'暂停试听':'试听';
+    if(button.title!==label){
+      button.title=label;
+      button.setAttribute('aria-label',label);
+      button.innerHTML=iconSvg(playing?'pause':'play');
+    }
+  }
+}
+
+function syncMusicDownloadButtons(){
+  const tasks=new Map();
+  for(const task of state.media.downloadTasks){
+    if(task.sourceUrl&&['queued','preparing','downloading','paused','interrupted'].includes(task.status)&&!tasks.has(task.sourceUrl)) tasks.set(task.sourceUrl,task);
+  }
+  for(const row of $$('#mediaMusicResults .media-music-result')){
+    const item=state.media.musicSearch.results[Number(row.dataset.musicIndex)];
+    if(!item) continue;
+    const task=tasks.get(item.url);
+    const download=row.querySelector('[data-music-action="download"]');
+    const label=task?mediaDownloadStatusLabel(task.status):'下载';
+    if(download.lastElementChild.textContent!==label) download.lastElementChild.textContent=label;
+    download.title=task?'查看下载任务':'下载';
+    download.toggleAttribute('data-task-active',!!task);
+    const lyrics=row.querySelector('[data-music-action="lyrics"]');
+    const pending=mediaMusicLyricsPending.has(String(item.url||''));
+    if(lyrics.disabled!==pending){
+      lyrics.disabled=pending;
+      lyrics.textContent=pending?'下载中…':'下载歌词';
+    }
+  }
 }
 
 function mediaBrowserShouldShow(){
@@ -4845,7 +4974,7 @@ function syncMediaBrowserBounds(){
     const target=showBrowser?$('#mediaBrowserSurface'):(showPreview?$('#mediaVideoPreview')?.closest('.media-video-frame'):$('#mediaDirectShell'));
     // Keep the direct operation surface as a geometry source only. Treating it as
     // portal-visible causes the embedded provider page to cover the native UI.
-    const visible=!!target&&document.visibilityState==='visible'&&!$('#modalBackdrop').classList.contains('show')&&(showBrowser||showPreview);
+    const visible=!!target&&!state.media.downloadsExpanded&&document.visibilityState==='visible'&&!$('#modalBackdrop').classList.contains('show')&&(showBrowser||showPreview);
     if(!target){ api.setMediaBrowserBounds({},false,'browser'); return; }
     const rect=target.getBoundingClientRect();
     const verification=showBrowser&&state.media.musicVerification?.showing?state.media.musicVerification:null;
@@ -4929,7 +5058,7 @@ function startMediaRefreshTimer(){
   stopMediaRefreshTimer();
   if(state.view!=='media'||!['downloads','favorites'].includes(state.media.tab)) return;
   state.media.refreshTimer=setInterval(()=>{
-    if(state.view==='media'&&document.visibilityState==='visible') refreshMediaLibrary({quiet:true});
+    if(state.view==='media'&&document.visibilityState==='visible') refreshMediaLibrary({quiet:true,passive:true});
   },8000);
 }
 
@@ -4953,7 +5082,7 @@ function saveMediaFavoriteOrders(){
 }
 
 function mediaFavoriteOrderKey(kind,collection=''){
-  return `${['video','audio'].includes(kind)?kind:'video'}\n${String(collection||'')}`;
+  return `${['video','audio','image'].includes(kind)?kind:'video'}\n${String(collection||'')}`;
 }
 
 function orderedFavoriteItems(items,kind,collection=''){
@@ -4968,11 +5097,6 @@ function orderedFavoriteItems(items,kind,collection=''){
     byName.delete(name);
   }
   ordered.push(...items.filter(item=>byName.has(String(item.name||''))));
-  const next=ordered.map(item=>String(item.name||'')).filter(Boolean);
-  if(next.length!==saved.length||next.some((name,index)=>name!==saved[index])){
-    state.media.favoriteOrders[key]=next;
-    saveMediaFavoriteOrders();
-  }
   return ordered;
 }
 
@@ -4985,7 +5109,7 @@ function updateMediaFavoriteOrder(kind,collection,names){
 
 function moveMediaFavoriteOrder(item,targetCollection,targetPath=''){
   if(!item) return;
-  const kind=['video','audio'].includes(item.kind)?item.kind:'video';
+  const kind=['video','audio','image'].includes(item.kind)?item.kind:'video';
   const sourceCollection=String(item.collection||'');
   const target=String(targetCollection||'');
   const sourceKey=mediaFavoriteOrderKey(kind,sourceCollection);
@@ -5052,77 +5176,83 @@ function renameMediaFavoriteOrderCollection(kind,currentName,nextName){
   state.media.renderVersion+=1;
 }
 
-function setMediaKindMenuExpanded(expanded){
-  const toggle=$('#mediaKindToggle');
-  const menu=$('#mediaKindMenu');
-  if(!toggle||!menu) return;
-  toggle.setAttribute('aria-expanded',expanded?'true':'false');
-  menu.hidden=!expanded;
-}
-
 function renderMediaKindSelector(){
-  const kind=['video','audio'].includes(state.media.kind)?state.media.kind:'video';
-  const label=$('#mediaKindLabel');
-  const icon=$('#mediaKindToggleIcon');
-  const home=$('#mediaKindHome');
-  if(label) label.textContent=kind==='audio'?'音乐':'视频';
-  if(icon) icon.innerHTML=mediaKindIcon(kind);
-  if(home) home.title=kind==='audio'?'打开音乐下载页':'打开视频下载页';
-  $$('#mediaKindMenu [data-media-kind]').forEach(button=>{
-    const active=button.dataset.mediaKind===state.media.kind;
-    button.classList.toggle('active',active);
-    button.setAttribute('aria-selected',active?'true':'false');
+  const {kind,tab}=state.media;
+  $('#mediaView').dataset.workspace=tab==='portal'?kind:tab;
+  $$('#mediaNav .media-tab').forEach(button=>{
+    const selected=tab==='portal'?button.dataset.mediaKind===kind:button.dataset.mediaTab===tab;
+    button.classList.toggle('active',selected);
+    if(selected) button.setAttribute('aria-current','page');
+    else button.removeAttribute('aria-current');
   });
+  $$('[data-media-launcher]').forEach(element=>{element.hidden=element.dataset.mediaLauncher!==kind;});
 }
 
-function setMediaKind(kind,{showPortal=false}={}){
-  if(!['video','audio'].includes(kind)) kind='video';
-  const changed=state.media.kind!==kind;
-  state.media.kind=kind;
-  if(changed) clearMediaManualPortal(kind);
-  renderMediaKindSelector();
-  $$('[data-media-launcher]').forEach(element=>{ element.hidden=element.dataset.mediaLauncher!==kind; });
-  renderMediaPortalWorkspace();
-  if(changed){
-    resetMediaListViewport('downloads');
-    resetMediaListViewport('favorites');
-  }
-  if(showPortal){
-    setMediaTab('portal');
-    return;
-  }
-  renderMediaLists({force:changed});
-  if(state.media.tab==='portal') setTimeout(()=>{if(!mediaBrowserShouldShow()) $(kind==='video'?'#mediaVideoInput':'#mediaMusicInput')?.focus();},50);
-  renderMediaBrowserState();
+// The two online shortcuts always go to their inputs. Local filters are owned
+// by the individual list, independent of the active parser or music search.
+function setMediaKind(kind){
+  const next=kind==='audio'?'audio':'video';
+  const changed=state.media.kind!==next;
+  state.media.kind=next;
+  if(changed) clearMediaManualPortal(next);
+  setMediaTab('portal',{focus:true});
 }
 
-function setMediaTab(tab){
+function setMediaTab(tab,{focus=false}={}){
   if(!['portal','downloads','favorites'].includes(tab)) tab='portal';
+  clearTimeout(state.media.clickTimer);
+  if(state.media.downloadsExpanded) setMediaTasksExpanded(false);
   state.media.tab=tab;
+  if(tab!=='portal'||state.media.kind!=='audio') $('#mediaMusicPlayerAudio')?.pause();
   renderMediaKindSelector();
-  $$('#mediaNav [data-media-tab]').forEach(button=>button.classList.toggle('active',button.dataset.mediaTab===tab));
   $$('[data-media-panel]').forEach(panel=>panel.classList.toggle('active',panel.dataset.mediaPanel===tab));
   startMediaRefreshTimer();
-  if(['downloads','favorites'].includes(tab)) refreshMediaLibrary({quiet:!!state.media.items.length});
-  else setTimeout(()=>{if(!mediaBrowserShouldShow()) $(state.media.kind==='video'?'#mediaVideoInput':'#mediaMusicInput')?.focus();},50);
-  renderMediaLists({force:true});
+  if(tab==='portal'){
+    renderMediaPortalWorkspace();
+  }else{
+    renderMediaLists();
+    refreshMediaLibrary({quiet:state.media.loaded,passive:true});
+  }
   renderMediaBrowserState();
+  if(focus&&tab==='portal'&&!mediaBrowserShouldShow()){
+    const field=$(state.media.kind==='video'?'#mediaVideoInput':'#mediaMusicInput');
+    field?.focus({preventScroll:true});
+    field?.select();
+  }
 }
 
-function mediaCollectionsFor(location,kind=state.media.kind){
+function mediaLocalKind(tab){
+  return state.media.localKinds[tab]||'all';
+}
+
+function setMediaLocalKind(tab,kind){
+  if(!['downloads','favorites'].includes(tab)||!['all','video','audio','image'].includes(kind)) return;
+  clearTimeout(state.media.clickTimer);
+  state.media.localKinds[tab]=kind;
+  const select=document.querySelector('[data-media-filter="'+tab+'"]');
+  if(select) select.value=kind;
+  resetMediaListViewport(tab);
+  if(tab==='favorites') renderMediaCollections();
+  renderMediaList(tab,{force:true});
+}
+
+function mediaCollectionsFor(location,kind=mediaLocalKind(location)){
   const collections=state.media.collections?.[location]?.[kind];
   return Array.isArray(collections)?collections:[];
 }
 
-function activeMediaCollection(location,kind=state.media.kind){
-  return String(state.media.activeCollections?.[location]?.[kind]||'');
+function activeMediaCollection(location,kind=mediaLocalKind(location)){
+  // null = all folders, '' = only uncategorized files.
+  return state.media.activeCollections?.[location]?.[kind]??null;
 }
 
-function setActiveMediaCollection(location,collection){
-  if(!state.media.activeCollections[location]) state.media.activeCollections[location]={video:'',audio:''};
-  state.media.activeCollections[location][state.media.kind]=String(collection||'');
+function setActiveMediaCollection(location,collection,owner=mediaLocalKind(location)){
+  const kind=mediaLocalKind(location);
+  state.media.activeCollections[location][kind]=collection===null?null:String(collection||'');
+  if(kind==='all') state.media.allCollectionKind=collection?owner:'all';
   resetMediaListViewport(location);
-  renderMediaLists({force:true});
+  renderMediaCollections(location);
+  renderMediaList(location,{force:true});
 }
 
 async function showMediaCollectionPicker(kind=state.media.kind){
@@ -5147,7 +5277,7 @@ async function showMediaCollectionPicker(kind=state.media.kind){
       setTimeout(()=>$('#mediaCollectionPicker')?.focus(),30);
     });
     if(choice!=='__create_media_collection__') return choice;
-    const name=await showTextInputModal({title:'新建收藏夹',label:`${kind==='video'?'视频':'音乐'}收藏夹名称`,confirmText:'新建'});
+    const name=await showTextInputModal({title:'新建收藏夹',label:`${mediaKindLabel(kind)}收藏夹名称`,confirmText:'新建'});
     if(!name) continue;
     const result=await api.createMediaCollection('favorites',kind,name);
     toast(result?.ok?'收藏夹已新建':(result?.reason||'新建失败'));
@@ -5159,40 +5289,71 @@ async function showMediaCollectionPicker(kind=state.media.kind){
 
 function filteredMediaItems(tab){
   const location=tab==='favorites'?'favorites':'downloads';
-  const collection=location==='favorites'?activeMediaCollection(location):'';
-  const searchInput=$(tab==='favorites'?'#mediaFavoritesSearch':'#mediaDownloadsSearch');
-  const query=String(searchInput?.value||'').trim().toLocaleLowerCase();
+  const kind=mediaLocalKind(location);
+  const collection=location==='favorites'?activeMediaCollection(location):null;
+  const folderKind=kind==='all'?state.media.allCollectionKind:kind;
+  const query=String($(tab==='favorites'?'#mediaFavoritesSearch':'#mediaDownloadsSearch')?.value||'').trim().toLowerCase();
+  const sort=state.media.sort[location];
+  const key=JSON.stringify([state.media.renderVersion,kind,collection,folderKind,query,sort]);
+  const cached=state.media.filtered[location];
+  if(cached?.source===state.media.items&&cached.key===key) return cached.items;
   let items=state.media.items.filter(item=>{
-    if(item.location!==location||item.kind!==state.media.kind) return false;
-    if(location==='favorites'&&String(item.collection||'')!==collection) return false;
+    if(item.location!==location||!['audio','video','image'].includes(item.kind)||(kind!=='all'&&item.kind!==kind)) return false;
+    if(collection!==null&&(String(item.collection||'')!==collection||(folderKind!=='all'&&item.kind!==folderKind))) return false;
     return true;
   });
-  if(location==='favorites') items=orderedFavoriteItems(items,state.media.kind,collection);
-  if(!query) return items;
-  return items.filter(item=>[item.name,item.path,item.directory,item.collection]
-    .some(value=>String(value||'').toLocaleLowerCase().includes(query)));
+  if(location==='favorites'&&sort==='custom'){
+    // Preserve the order within every existing typed folder, also in the mixed view.
+    const groups=new Map();
+    for(const item of items){
+      const k=mediaFavoriteOrderKey(item.kind,item.collection);
+      if(!groups.has(k)) groups.set(k,{items:[],index:0});
+      groups.get(k).items.push(item);
+    }
+    let orderChanged=false;
+    for(const [key,group] of groups){
+      const first=group.items[0];
+      group.items=orderedFavoriteItems(group.items,first.kind,first.collection);
+      const saved=state.media.favoriteOrders[key];
+      if(!saved||saved.length!==group.items.length||group.items.some((item,i)=>item.name!==saved[i])){
+        state.media.favoriteOrders[key]=group.items.map(item=>item.name);
+        orderChanged=true;
+      }
+    }
+    if(orderChanged) saveMediaFavoriteOrders();
+    items=items.map(item=>{
+      const group=groups.get(mediaFavoriteOrderKey(item.kind,item.collection));
+      return group.items[group.index++];
+    });
+  }else{
+    const sign=sort==='oldest'?1:-1;
+    items.sort((a,b)=>sign*((Number(a.modifiedAt)||0)-(Number(b.modifiedAt)||0)));
+  }
+  if(query) items=items.filter(item=>[item.name,item.path,item.directory,item.collection].some(value=>String(value||'').toLowerCase().includes(query)));
+  state.media.filtered[location]={source:state.media.items,key,items};
+  return items;
 }
 
-function mediaBatchState(tab,kind=state.media.kind){
-  const location=tab==='favorites'?'favorites':'downloads';
-  const mediaKind=['video','audio'].includes(kind)?kind:'video';
-  return state.media.batchDelete[location][mediaKind];
+function makeMediaBatchStates(){
+  return Object.fromEntries(['all','video','audio','image'].map(kind=>[kind,{active:false,selectedPaths:new Set(),revision:0,busy:false}]));
 }
 
-function mediaBatchItems(tab,kind=state.media.kind){
-  const location=tab==='favorites'?'favorites':'downloads';
-  const mediaKind=['video','audio'].includes(kind)?kind:'video';
-  return state.media.items.filter(item=>item.location===location&&item.kind===mediaKind&&item.path);
+function mediaBatchState(tab,kind=mediaLocalKind(tab)){
+  return state.media.batchDelete[tab][kind];
 }
 
-function selectedMediaBatchItems(tab,kind=state.media.kind){
+function mediaBatchItems(tab,kind=mediaLocalKind(tab)){
+  return state.media.items.filter(item=>item.location===tab&&['video','audio','image'].includes(item.kind)&&(kind==='all'||item.kind===kind)&&item.path);
+}
+
+function selectedMediaBatchItems(tab,kind=mediaLocalKind(tab)){
   const batch=mediaBatchState(tab,kind);
   return mediaBatchItems(tab,kind).filter(item=>batch.selectedPaths.has(item.path));
 }
 
 function pruneMediaBatchSelections(){
   for(const tab of ['downloads','favorites']){
-    for(const kind of ['video','audio']){
+    for(const kind of ['all','video','audio','image']){
       const batch=mediaBatchState(tab,kind);
       const existingPaths=new Set(mediaBatchItems(tab,kind).map(item=>item.path));
       let changed=false;
@@ -5208,7 +5369,7 @@ function pruneMediaBatchSelections(){
 
 function renderMediaBatchActions(tab,visibleItems=filteredMediaItems(tab)){
   const batch=mediaBatchState(tab);
-  const selectedCount=selectedMediaBatchItems(tab).length;
+  const selectedCount=batch.selectedPaths.size;
   const allVisibleSelected=visibleItems.length>0&&visibleItems.every(item=>batch.selectedPaths.has(item.path));
   const selectAll=$(`[data-media-batch-select-all="${tab}"]`);
   const start=$(`[data-media-batch-start="${tab}"]`);
@@ -5304,7 +5465,6 @@ async function confirmMediaBatchDelete(tab){
       toast(result?.reason||'批量删除失败，请稍后重试');
       return;
     }
-    if(state.media.localPlayer?.path&&deletedPaths.has(state.media.localPlayer.path)) closeMediaLocalPlayer();
     if(tab==='favorites') removeMediaFavoriteOrders(selectedItems.filter(item=>deletedPaths.has(item.path)));
     batch.active=false;
     batch.selectedPaths.clear();
@@ -5320,38 +5480,18 @@ async function confirmMediaBatchDelete(tab){
   }
 }
 
+function mediaKindLabel(kind){
+  return ({audio:'音频',video:'视频',image:'图片',lyrics:'歌词'})[kind]||'文件';
+}
+
 function mediaKindIcon(kind){
+  if(kind==='image') return '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"></rect><circle cx="9" cy="9.5" r="1.6"></circle><path d="m4 17 4-4 3 3 5-6 5 6"></path></svg>';
   if(kind==='video') return '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m10 9 5 3-5 3Z"></path></svg>';
   if(kind==='lyrics') return '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"></path><path d="M14 2v6h6"></path><path d="M8 13h8"></path><path d="M8 17h6"></path></svg>';
   return '<svg viewBox="0 0 24 24"><path d="M9 18V5l10-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="16" cy="16" r="3"></circle></svg>';
 }
 
-function closeMediaLocalPlayer(){
-  const audio=$('#mediaLocalAudio');
-  audio?.pause();
-  if(audio){ audio.removeAttribute('src'); audio.removeAttribute('data-media-path'); audio.load(); }
-  state.media.localPlayer={path:'',name:'',url:''};
-  renderMediaLocalPlayer();
-}
-
-function renderMediaLocalPlayer(){
-  const player=$('#mediaLocalPlayer');
-  const audio=$('#mediaLocalAudio');
-  if(!player||!audio) return;
-  const local=state.media.localPlayer||{};
-  const visible=!!local.path&&!!local.url&&state.media.kind==='audio';
-  player.hidden=!visible;
-  if(!visible) return;
-  const name=$('#mediaLocalPlayerName');
-  if(name){ name.textContent=local.name||'正在播放'; name.title=local.path||''; }
-  if(audio.dataset.mediaPath!==local.path){
-    audio.dataset.mediaPath=local.path;
-    audio.src=local.url;
-    audio.load();
-  }
-}
-
-const MEDIA_LIBRARY_ROW_HEIGHT=64;
+const MEDIA_LIBRARY_ROW_HEIGHT=61;
 const MEDIA_LIBRARY_OVERSCAN=10;
 
 function resetMediaListRenderRange(tab){
@@ -5368,91 +5508,170 @@ function scheduleMediaListRender(tab){
   scheduleRenderFrame(`media-${tab}-scroll`,()=>renderMediaList(tab));
 }
 
+function mediaDateLabel(timestamp){
+  const full=formatFileModified(timestamp);
+  if(full==='—') return full;
+  const today=new Date();
+  const yesterday=new Date(today);
+  yesterday.setDate(today.getDate()-1);
+  const day=full.slice(0,10);
+  if(day===formatFileModified(today.getTime()).slice(0,10)) return '今天 '+full.slice(-5);
+  if(day===formatFileModified(yesterday.getTime()).slice(0,10)) return '昨天 '+full.slice(-5);
+  return full.startsWith(today.getFullYear()+'/')?full.slice(5):full;
+}
+
 function mediaRowHtml(item,index,tab){
   const lyrics=!!item.lyrics||/\.lrc$/i.test(String(item.name||item.path||''));
   const favoriteActive=tab==='favorites'||!!item.favorite;
   const favoriteTitle=tab==='favorites'?'取消收藏':(item.favorite?'已收藏':'收藏');
-  const batch=mediaBatchState(tab,item.kind);
+  const batch=mediaBatchState(tab);
   const batchSelected=batch.selectedPaths.has(item.path);
+  const format=String(item.name||'').match(/\.([a-z0-9]{2,6})$/i)?.[1]?.toUpperCase();
+  const detail=[format,mediaKindLabel(lyrics?'lyrics':item.kind)].filter(Boolean).join(' · ');
+  const action=(name,label,svg,cls='')=>`<button class="media-row-action ${cls}" type="button" data-media-action="${name}" data-media-index="${index}" data-media-list="${tab}" title="${label}" aria-label="${label}">${svg}</button>`;
   return `<div class="media-row ${batch.active?'batch-selectable':''} ${batchSelected?'batch-selected':''}" data-media-row="${index}" data-media-list="${tab}" data-media-path="${escapeHtml(item.path||'')}" draggable="${batch.active?'false':'true'}" title="${batch.active?(batchSelected?'点击取消选择':'点击选择'):escapeHtml(item.path||'')}">
-    <div class="media-primary">${batch.active?`<span class="media-batch-check ${batchSelected?'selected':''}" role="checkbox" aria-checked="${batchSelected}" title="${batchSelected?'取消选择':'选择'}"><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"></path></svg></span>`:''}<span class="media-kind ${lyrics?'lyrics':item.kind}">${mediaKindIcon(lyrics?'lyrics':item.kind)}</span><span class="media-name-wrap"><span class="media-name">${escapeHtml(item.name||'')}</span><span class="media-type-label">${item.kind==='video'?'视频':(lyrics?'歌词':'音乐')}</span></span></div>
-    <div class="media-path">${escapeHtml(item.directory||'')}</div>
-    <div class="media-size">${escapeHtml(formatFileSize(item.size))}</div>
-    <div class="media-date">${escapeHtml(formatFileModified(item.modifiedAt))}</div>
+    <div class="media-primary">${batch.active?`<span class="media-batch-check ${batchSelected?'selected':''}" role="checkbox" aria-checked="${batchSelected}" title="${batchSelected?'取消选择':'选择'}"><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"></path></svg></span>`:''}<span class="media-kind ${lyrics?'lyrics':item.kind}">${mediaKindIcon(lyrics?'lyrics':item.kind)}</span><span class="media-name-wrap"><span class="media-name">${escapeHtml(item.name||'')}</span><span class="media-type-label">${escapeHtml(detail)}</span></span></div>
+    <div class="media-size" title="${escapeHtml(item.directory||'')}">${escapeHtml(tab==='favorites'?(item.collection||'未分类'):formatFileSize(item.size))}</div>
+    <div class="media-date" title="${escapeHtml(formatFileModified(item.modifiedAt))}">${escapeHtml(mediaDateLabel(item.modifiedAt))}</div>
     <div class="media-row-actions">
-      ${lyrics?'':`<button class="media-row-action ${favoriteActive?'active':''}" data-media-action="favorite" data-media-index="${index}" data-media-list="${tab}" title="${favoriteTitle}">${iconSvg('bookmark')}</button>`}
-      <button class="media-row-action" data-media-action="open" data-media-index="${index}" data-media-list="${tab}" title="打开">${fileActionIcon('open')}</button>
-      <button class="media-row-action" data-media-action="reveal" data-media-index="${index}" data-media-list="${tab}" title="打开所在文件夹">${fileActionIcon('reveal')}</button>
-      <button class="media-row-action danger" data-media-action="delete" data-media-index="${index}" data-media-list="${tab}" title="删除">${iconSvg('delete')}</button>
+      ${action('open',lyrics?'打开歌词':'打开文件',fileActionIcon('open'))}
+      ${lyrics?'':action('favorite',favoriteTitle,iconSvg('bookmark'),favoriteActive?'active':'')}
+      ${action('more','更多操作','<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></g></svg>')}
     </div>
   </div>`;
 }
 
 function renderMediaList(tab,{force=false}={}){
-  const list=$(tab==='favorites'?'#mediaFavoritesList':'#mediaDownloadsList');
-  const summary=$(tab==='favorites'?'#mediaFavoritesSummary':'#mediaDownloadsSummary');
+  const prefix=tab==='favorites'?'#mediaFavorites':'#mediaDownloads';
+  const list=$(prefix+'List');
+  const summary=$(prefix+'Summary');
   if(!list||!summary) return;
   const items=filteredMediaItems(tab);
   const batch=mediaBatchState(tab);
-  list.classList.toggle('batch-mode',batch.active);
-  renderMediaBatchActions(tab,items);
-  const query=String($(tab==='favorites'?'#mediaFavoritesSearch':'#mediaDownloadsSearch')?.value||'').trim();
-  summary.textContent=state.media.loading?'正在刷新':`${state.media.kind==='video'?'视频':'音乐'} · ${items.length} 个${query?'匹配':'文件'}`;
+  const query=String($(prefix+'Search')?.value||'').trim();
+  const viewportHeight=list.clientHeight||560;
+  const key=JSON.stringify([state.media.filtered[tab].key,new Date().toDateString(),items.length,viewportHeight,batch.revision,state.media.loading&&!state.media.loaded]);
+  const previous=state.media.virtualRanges[tab];
+  const changed=force||previous?.key!==key||previous?.items!==items;
+  if(changed){
+    list.classList.toggle('batch-mode',batch.active);
+    renderMediaBatchActions(tab,items);
+    summary.textContent=state.media.loading&&!state.media.loaded?'正在刷新':(batch.active?`已选 ${batch.selectedPaths.size} 项`:`共 ${items.length} 项${query?'匹配':''}`);
+    const counts={audio:0,video:0,image:0,lyrics:0};
+    for(const item of items) counts[item.lyrics||/\.lrc$/i.test(item.name||'')?'lyrics':item.kind]++;
+    $(prefix+'Counts').textContent=[counts.audio&&counts.audio+' 个音频',counts.video&&counts.video+' 个视频',counts.image&&counts.image+' 张图片',counts.lyrics&&counts.lyrics+' 个歌词文件'].filter(Boolean).join('　');
+    const order=state.media.sort[tab];
+    const sorter=document.querySelector('[data-media-sort="'+tab+'"]');
+    sorter.lastElementChild.textContent=order==='custom'?'↕':(order==='latest'?'↓':'↑');
+    sorter.title=order==='custom'?'当前为自定义顺序，点击按时间排序':(order==='latest'?'按时间从早到晚':(tab==='favorites'?'恢复自定义顺序':'按时间从晚到早'));
+  }
   if(!items.length){
-    list.innerHTML=`<div class="media-empty">${state.media.loading?'正在读取目录':(query?'没有匹配的媒体文件':(tab==='favorites'?'暂无媒体收藏':'临时储存路径中暂无音视频文件'))}</div>`;
-    state.media.virtualRanges[tab]={key:'',start:-1,end:-1};
+    if(changed) list.innerHTML=`<div class="media-empty">${state.media.loading&&!state.media.loaded?'正在读取目录':(query?'没有匹配的媒体文件':(tab==='favorites'?'暂无媒体收藏':'这里仅显示通过玄念下载的文件'))}</div>`;
+    state.media.virtualRanges[tab]={key,items,start:0,end:0};
     return;
   }
-  const viewportHeight=Math.max(320,list.clientHeight||640);
   const maxScroll=Math.max(0,items.length*MEDIA_LIBRARY_ROW_HEIGHT-viewportHeight);
-  if(list.scrollTop>maxScroll) list.scrollTop=maxScroll;
-  const start=Math.max(0,Math.floor(list.scrollTop/MEDIA_LIBRARY_ROW_HEIGHT)-MEDIA_LIBRARY_OVERSCAN);
-  const end=Math.min(items.length,Math.ceil((list.scrollTop+viewportHeight)/MEDIA_LIBRARY_ROW_HEIGHT)+MEDIA_LIBRARY_OVERSCAN);
-  const key=[state.media.renderVersion,state.media.kind,tab,query,tab==='favorites'?activeMediaCollection('favorites'):'',items.length,viewportHeight,batch.revision].join('|');
-  const previous=state.media.virtualRanges[tab];
-  if(!force&&previous?.key===key&&previous.start===start&&previous.end===end) return;
-  state.media.virtualRanges[tab]={key,start,end};
+  const scrollTop=Math.min(list.scrollTop,maxScroll);
+  const start=Math.max(0,Math.floor(scrollTop/MEDIA_LIBRARY_ROW_HEIGHT)-MEDIA_LIBRARY_OVERSCAN);
+  const end=Math.min(items.length,Math.ceil((scrollTop+viewportHeight)/MEDIA_LIBRARY_ROW_HEIGHT)+MEDIA_LIBRARY_OVERSCAN);
+  if(!changed&&previous.start===start&&previous.end===end) return;
+  state.media.virtualRanges[tab]={key,items,start,end};
   list.innerHTML=`<div class="media-virtual-spacer" style="height:${start*MEDIA_LIBRARY_ROW_HEIGHT}px"></div>${items.slice(start,end).map((item,offset)=>mediaRowHtml(item,start+offset,tab)).join('')}<div class="media-virtual-spacer" style="height:${(items.length-end)*MEDIA_LIBRARY_ROW_HEIGHT}px"></div>`;
+  if(list.scrollTop!==scrollTop) list.scrollTop=scrollTop;
 }
 
 function renderMediaCollections(location='favorites'){
   const list=$('#mediaFavoriteCollections');
   if(!list) return;
+  const kind=mediaLocalKind(location);
+  const types=kind==='all'?['audio','video','image']:[kind];
   const active=activeMediaCollection(location);
-  const collections=mediaCollectionsFor(location);
-  list.innerHTML=[
-    `<button class="media-collection ${active?'':'active'}" data-media-collection="" type="button">未分类</button>`,
-    ...collections.map(name=>`<button class="media-collection ${active===name?'active':''}" data-media-collection="${escapeHtml(name)}" type="button" title="右键可改名或删除">${escapeHtml(name)}</button>`),
+  const owner=kind==='all'?state.media.allCollectionKind:kind;
+  const totals=new Map();
+  let total=0,loose=0;
+  for(const item of state.media.items){
+    if(item.location!==location||!types.includes(item.kind)) continue;
+    total++;
+    if(!item.collection) loose++;
+    const key=mediaFavoriteOrderKey(item.kind,item.collection);
+    totals.set(key,(totals.get(key)||0)+1);
+  }
+  const markup=[
+    `<button class="media-collection ${active===null?'active':''}" data-media-all-folders type="button">全部收藏 <small>${total}</small></button>`,
+    `<button class="media-collection ${active===''?'active':''}" data-media-collection="" type="button">未分类 <small>${loose}</small></button>`,
+    ...types.flatMap(type=>mediaCollectionsFor(location,type).map(name=>{
+      const label=mediaKindLabel(type);
+      const selected=active===name&&owner===type;
+      return `<button class="media-collection ${selected?'active':''}" data-media-collection="${escapeHtml(name)}" data-folder-kind="${type}" type="button" title="${label}收藏夹 · ${escapeHtml(name)}（右键管理）">${mediaKindIcon(type)}<span>${escapeHtml(name)}</span><small>${totals.get(mediaFavoriteOrderKey(type,name))||0}</small></button>`;
+    })),
   ].join('');
+  if(list._lastMarkup!==markup){
+    list.innerHTML=markup;
+    list._lastMarkup=markup;
+  }
 }
 
 function renderMediaLists({force=false}={}){
-  renderMediaCollections('favorites');
-  renderMediaLocalPlayer();
-  renderMediaList('downloads',{force});
-  renderMediaList('favorites',{force});
+  const tab=state.media.tab;
+  if(tab==='favorites') renderMediaCollections();
+  if(tab==='downloads'||tab==='favorites') renderMediaList(tab,{force});
 }
 
-async function refreshMediaLibrary({quiet=false,force=false}={}){
-  if(state.media.loading) return;
+let mediaLibraryRead=null;
+let mediaLibraryRescan=null;
+function refreshMediaLibrary({quiet=false,force=false,passive=false}={}){
+  if(mediaLibraryRead){
+    // Tab switches and polling can share a scan. A completed download, folder
+    // change or manual refresh needs one fresh scan after the current one.
+    if(passive) return mediaLibraryRead;
+    if(!mediaLibraryRescan){
+      mediaLibraryRescan=mediaLibraryRead.then(()=>{
+        mediaLibraryRescan=null;
+        return refreshMediaLibrary({quiet,force:true});
+      });
+    }
+    return mediaLibraryRescan;
+  }
+  mediaLibraryRead=readMediaLibrary({quiet,force}).finally(()=>{mediaLibraryRead=null;});
+  return mediaLibraryRead;
+}
+
+async function readMediaLibrary({quiet,force}){
   const requestId=++state.media.requestId;
   state.media.loading=true;
   if(!quiet) renderMediaLists();
   try{
     const result=await api.listLocalMedia({force:!!force || !quiet});
     if(requestId!==state.media.requestId) return;
-    state.media.items=Array.isArray(result?.items)?result.items:[];
+    if(Array.isArray(result?.availableTaskIds)){
+      const available=new Set(result.availableTaskIds);
+      let changed=false;
+      for(const task of state.media.downloadTasks){
+        if(task.status!=='completed'||!task.path) continue;
+        const current=available.has(task.id);
+        if(task.available!==current){ task.available=current; changed=true; }
+      }
+      if(changed&&state.media.downloadsExpanded) renderMediaDownloadBubble();
+    }
+    const next=Array.isArray(result?.items)?result.items:[];
+    const unchanged=state.media.loaded&&next.length===state.media.items.length&&next.every((item,i)=>{
+      const prev=state.media.items[i];
+      return prev.path===item.path&&prev.taskId===item.taskId&&prev.kind===item.kind&&prev.modifiedAt===item.modifiedAt&&prev.size===item.size&&prev.name===item.name&&prev.location===item.location&&prev.collection===item.collection&&prev.favorite===item.favorite&&prev.lyrics===item.lyrics;
+    });
+    if(!unchanged){
+      state.media.items=next;
+      state.media.renderVersion+=1;
+      pruneMediaBatchSelections();
+    }
     state.media.loaded=true;
-    state.media.renderVersion+=1;
     state.media.downloadPath=result?.downloadPath||state.media.downloadPath;
     state.media.favoritePath=result?.favoritePath||state.media.favoritePath;
     state.media.collections=result?.collections||state.media.collections;
-    pruneMediaBatchSelections();
-    if(state.media.localPlayer?.path&&!state.media.items.some(item=>item.path===state.media.localPlayer.path)) closeMediaLocalPlayer();
     for(const location of ['downloads','favorites']){
-      for(const kind of ['video','audio']){
+      for(const kind of ['all','video','audio','image']){
         const active=activeMediaCollection(location,kind);
-        if(active&&!mediaCollectionsFor(location,kind).includes(active)) state.media.activeCollections[location][kind]='';
+        const owner=kind==='all'?state.media.allCollectionKind:kind;
+        if(active&&!mediaCollectionsFor(location,owner).includes(active)) state.media.activeCollections[location][kind]=null;
       }
     }
   }catch{
@@ -5469,17 +5688,8 @@ function mediaItemAt(tab,index){
   return filteredMediaItems(tab)[Number(index)]||null;
 }
 
-async function performMediaAction(action,tab,index){
-  const item=mediaItemAt(tab,index);
+async function performMediaAction(action,tab,index,item=mediaItemAt(tab,index)){
   if(!item?.path) return;
-  if(action==='play'&&tab==='downloads'&&item.kind==='audio'){
-    const url=await api.getLocalMediaPlaybackUrl(item.path);
-    if(!url){ toast('音乐文件已被移动或删除'); await refreshMediaLibrary({quiet:true}); return; }
-    state.media.localPlayer={path:item.path,name:item.name||'正在播放',url:String(url)};
-    renderMediaLocalPlayer();
-    $('#mediaLocalAudio')?.play().catch(()=>{});
-    return;
-  }
   if(action==='favorite'){
     if(item.lyrics||/\.lrc$/i.test(String(item.name||item.path||''))){ toast('歌词文件不能收藏'); return; }
     if(tab==='favorites'){
@@ -5518,14 +5728,20 @@ async function performMediaAction(action,tab,index){
     const confirmed=await showConfirmModal({title:'删除媒体文件',message:`确定删除「${item.name||'这个文件'}」吗？文件会移入系统回收站。`,confirmText:'删除',danger:true});
     if(!confirmed) return;
     const result=await api.deleteLocalMedia(item.path,tab);
-    if(result?.ok&&state.media.localPlayer?.path===item.path) closeMediaLocalPlayer();
     if(result?.ok&&tab==='favorites') removeMediaFavoriteOrder(item);
     toast(result?.ok?'文件已移入回收站':(result?.reason||'删除失败'));
     await refreshMediaLibrary({quiet:true});
     return;
   }
-  const opened=await api.openPath(item.path);
-  if(!opened){ toast('文件已被移动或删除'); await refreshMediaLibrary({quiet:true}); }
+  await openMediaFile(item.path,item.taskId);
+}
+
+async function openMediaFile(filePath,taskId){
+  try{
+    if(await api.openPath(filePath,taskId)) return;
+  }catch{}
+  toast('无法打开文件，请检查文件位置和系统默认应用');
+  await refreshMediaLibrary({quiet:true,force:true});
 }
 
 function handleMediaListClick(event,tab){
@@ -5541,13 +5757,16 @@ function handleMediaListClick(event,tab){
   const action=event.target.closest('[data-media-action]');
   if(action){
     event.stopPropagation();
+    clearTimeout(state.media.clickTimer);
+    if(action.dataset.mediaAction==='more') return handleMediaListContextMenu(event,tab);
     performMediaAction(action.dataset.mediaAction,tab,action.dataset.mediaIndex);
     return;
   }
   if(!row) return;
   clearTimeout(state.media.clickTimer);
   if(event.detail>1) return;
-  state.media.clickTimer=setTimeout(()=>performMediaAction('copy',tab,row.dataset.mediaRow),220);
+  const item=mediaItemAt(tab,row.dataset.mediaRow);
+  state.media.clickTimer=setTimeout(()=>performMediaAction('copy',tab,row.dataset.mediaRow,item),220);
 }
 
 function handleMediaListDoubleClick(event,tab){
@@ -5590,7 +5809,7 @@ async function handleMediaListContextMenu(event,tab){
     if(result?.ok) await refreshMediaLibrary({quiet:true});
     return;
   }
-  await performMediaAction(action,tab,row.dataset.mediaRow);
+  await performMediaAction(action,tab,row.dataset.mediaRow,item);
 }
 
 function clearMediaFavoriteDragState(){
@@ -5603,14 +5822,19 @@ function clearMediaFavoriteDragState(){
   $$('#mediaDownloadsList .media-row.dragging,#mediaFavoritesList .media-row.dragging,#mediaFavoritesList .media-row.drop-before,#mediaFavoritesList .media-row.drop-after').forEach(row=>row.classList.remove('dragging','drop-before','drop-after'));
 }
 
-function beginNativeFileDrag(event,filePath,row){
+async function beginNativeFileDrag(event,filePath,row,taskId){
   event.preventDefault();
   event.stopPropagation();
+  clearTimeout(state.media.clickTimer);
   row?.classList.add('dragging');
-  const request=api.startFileDrag?.(filePath);
-  Promise.resolve(request).then(started=>{
-    if(started===false) row?.classList.remove('dragging');
-  }).catch(()=>row?.classList.remove('dragging'));
+  try{
+    const started=await api.startFileDrag?.(filePath,taskId);
+    if(started===false) toast('无法拖出文件，请检查文件是否还在原位置');
+  }catch{ toast('文件拖拽失败，请重试'); }
+  finally{
+    row?.classList.remove('dragging');
+    if(taskId&&state.view==='media') refreshMediaLibrary({quiet:true,force:true});
+  }
 }
 
 function handleMediaFileDragStart(event,tab){
@@ -5631,7 +5855,7 @@ function handleMediaFileDragStart(event,tab){
       if(event.dataTransfer) event.dataTransfer.effectAllowed='copyMove';
     }catch{}
   }else{
-    beginNativeFileDrag(event,item.path,row);
+    return beginNativeFileDrag(event,item.path,row,item.taskId);
   }
   clearTimeout(state.media.dragCleanupTimer);
   state.media.dragCleanupTimer=setTimeout(clearMediaFavoriteDragState,10000);
@@ -5665,21 +5889,30 @@ function handleMediaFavoriteListDragLeave(event){
 }
 
 function reorderMediaFavorites(sourcePath,targetPath,placeAfter=false){
-  const collection=activeMediaCollection('favorites');
+  const source=state.media.items.find(item=>item.location==='favorites'&&item.path===sourcePath);
+  const target=state.media.items.find(item=>item.location==='favorites'&&item.path===targetPath);
+  if(!source||!target) return false;
+  const collection=String(source.collection||'');
+  const kind=source.kind;
+  if(kind!==target.kind||collection!==String(target.collection||'')){
+    toast('请在同一类型的收藏夹内调整顺序');
+    return false;
+  }
   const items=orderedFavoriteItems(
-    state.media.items.filter(item=>item.location==='favorites'&&item.kind===state.media.kind&&String(item.collection||'')===collection),
-    state.media.kind,
+    state.media.items.filter(item=>item.location==='favorites'&&item.kind===kind&&String(item.collection||'')===collection),
+    kind,
     collection,
   );
   const sourceIndex=items.findIndex(item=>item.path===sourcePath);
   const targetIndex=items.findIndex(item=>item.path===targetPath);
   if(sourceIndex<0||targetIndex<0||sourceIndex===targetIndex) return false;
-  const [source]=items.splice(sourceIndex,1);
+  const [movedItem]=items.splice(sourceIndex,1);
   let insertion=items.findIndex(item=>item.path===targetPath);
   if(insertion<0) insertion=items.length;
   else if(placeAfter) insertion+=1;
-  items.splice(insertion,0,source);
-  updateMediaFavoriteOrder(state.media.kind,collection,items.map(item=>item.name));
+  items.splice(insertion,0,movedItem);
+  state.media.sort.favorites='custom';
+  updateMediaFavoriteOrder(kind,collection,items.map(item=>item.name));
   resetMediaListViewport('favorites');
   renderMediaList('favorites',{force:true});
   return true;
@@ -5716,6 +5949,11 @@ async function handleMediaFavoriteDrop(event){
   event.preventDefault();
   const collection=target.dataset.mediaCollection||'';
   const item=state.media.items.find(candidate=>candidate.path===filePath);
+  if(!item||item.location!=='favorites'||(target.dataset.folderKind&&target.dataset.folderKind!==item.kind)){
+    clearMediaFavoriteDragState();
+    toast('请拖到相同文件类型的收藏夹');
+    return;
+  }
   const result=await api.moveLocalMedia(filePath,'favorites',collection);
   if(result?.ok&&!result.unchanged&&item) moveMediaFavoriteOrder(item,collection,result.path);
   clearMediaFavoriteDragState();
@@ -5724,13 +5962,27 @@ async function handleMediaFavoriteDrop(event){
 }
 
 async function createMediaCollectionFor(location){
-  const name=await showTextInputModal({title:'新建收藏夹',label:`${state.media.kind==='video'?'视频':'音乐'}收藏夹名称`,confirmText:'新建'});
+  let kind=mediaLocalKind(location);
+  if(kind==='all'){
+    kind=await new Promise(resolve=>{
+      showModal(`<div class="modal-header"><h3>新建收藏夹</h3><button class="modal-close" id="closeModal">×</button></div>
+        <p class="modal-message">选择要存放的文件类型</p>
+        <button class="modal-option" data-folder-type="audio">音乐收藏夹<span>›</span></button>
+        <button class="modal-option" data-folder-type="image">图片收藏夹<span>›</span></button>
+        <button class="modal-option" data-folder-type="video">视频收藏夹<span>›</span></button>`);
+      const finish=value=>{closeModal();resolve(value);};
+      $('#closeModal').onclick=()=>finish('');
+      $$('[data-folder-type]').forEach(button=>button.onclick=()=>finish(button.dataset.folderType));
+    });
+  }
+  if(!kind) return;
+  const name=await showTextInputModal({title:'新建收藏夹',label:`${mediaKindLabel(kind)}收藏夹名称`,confirmText:'新建'});
   if(!name) return;
-  const result=await api.createMediaCollection(location,state.media.kind,name);
+  const result=await api.createMediaCollection(location,kind,name);
   toast(result?.ok?'收藏夹已新建':(result?.reason||'新建失败'));
   if(result?.ok){
-    state.media.activeCollections[location][state.media.kind]=result.name;
-    await refreshMediaLibrary({quiet:true});
+    await refreshMediaLibrary({quiet:true,force:true});
+    setActiveMediaCollection(location,result.name,kind);
   }
 }
 
@@ -5738,21 +5990,23 @@ async function handleMediaCollectionContextMenu(event,location){
   const button=event.target.closest('[data-media-collection]');
   const name=button?.dataset.mediaCollection||'';
   if(!button||!name) return;
+  const kind=button.dataset.folderKind;
+  if(!['audio','video','image'].includes(kind)) return;
   event.preventDefault();
   const action=await api.showItemContextMenu('media-folder',{name});
   if(action==='open-folder'){
-    const result=await api.openMediaCollection(location,state.media.kind,name);
+    const result=await api.openMediaCollection(location,kind,name);
     if(!result?.ok) toast(result?.reason||'打开收藏夹失败');
     return;
   }
   if(action==='rename'){
     const next=await showTextInputModal({title:'修改收藏夹名称',label:'收藏夹名称',value:name,confirmText:'保存'});
     if(!next||next===name) return;
-    const result=await api.renameMediaCollection(location,state.media.kind,name,next);
+    const result=await api.renameMediaCollection(location,kind,name,next);
     toast(result?.ok?'收藏夹名称已修改':(result?.reason||'修改失败'));
     if(result?.ok){
-      if(location==='favorites') renameMediaFavoriteOrderCollection(state.media.kind,name,result.name);
-      state.media.activeCollections[location][state.media.kind]=result.name;
+      if(location==='favorites') renameMediaFavoriteOrderCollection(kind,name,result.name);
+      setActiveMediaCollection(location,result.name,kind);
       await refreshMediaLibrary({quiet:true});
     }
     return;
@@ -5761,22 +6015,22 @@ async function handleMediaCollectionContextMenu(event,location){
     const confirmed=await showConfirmModal({title:'删除收藏夹',message:`确定删除收藏夹「${name}」吗？其中的文件和子文件夹会安全移出该分类，不会被删除。`,confirmText:'删除收藏夹',danger:true});
     if(!confirmed) return;
     const sourceOrder=location==='favorites'
-      ? orderedFavoriteItems(state.media.items.filter(item=>item.location==='favorites'&&item.kind===state.media.kind&&String(item.collection||'')===name),state.media.kind,name).map(item=>item.name)
+      ? orderedFavoriteItems(state.media.items.filter(item=>item.location==='favorites'&&item.kind===kind&&String(item.collection||'')===name),kind,name).map(item=>item.name)
       : [];
-    const result=await api.deleteMediaCollection(location,state.media.kind,name);
+    const result=await api.deleteMediaCollection(location,kind,name);
     toast(result?.ok?(result.preserved?`收藏夹已删除，${result.preserved} 项内容已安全移出`:'收藏夹已删除'):(result?.reason||'删除失败'));
     if(result?.ok){
       if(location==='favorites'){
-        const targetKey=mediaFavoriteOrderKey(state.media.kind,'');
+        const targetKey=mediaFavoriteOrderKey(kind,'');
         state.media.favoriteOrders[targetKey]=[
           ...(state.media.favoriteOrders[targetKey]||[]).filter(item=>!sourceOrder.includes(item)),
           ...sourceOrder,
         ];
-        delete state.media.favoriteOrders[mediaFavoriteOrderKey(state.media.kind,name)];
+        delete state.media.favoriteOrders[mediaFavoriteOrderKey(kind,name)];
         saveMediaFavoriteOrders();
         state.media.renderVersion+=1;
       }
-      state.media.activeCollections[location][state.media.kind]='';
+      setActiveMediaCollection(location,null);
       await refreshMediaLibrary({quiet:true});
     }
   }
@@ -5816,6 +6070,8 @@ async function switchView(view,{skipCoach=false}={}){
   }
   if(previousView==='clipboard'&&view!=='clipboard') compactClipboardViewForBackground();
   if(previousView==='media'&&view!=='media'){
+    $('#mediaMusicPlayerAudio')?.pause();
+    if(state.media.downloadsExpanded) setMediaTasksExpanded(false);
     stopMediaRefreshTimer();
     api.setMediaBrowserBounds({},false);
   }
@@ -5834,8 +6090,7 @@ async function switchView(view,{skipCoach=false}={}){
   }
   if(view==='media'){
     updateMediaVideoProvider();
-    setMediaKind(state.media.kind);
-    setMediaTab(state.media.tab);
+    setMediaTab(state.media.tab,{focus:true});
   }
   if(view==='stickies') renderStickyProjects(), renderStickyNotes();
   if(view==='settings') renderSettings();
@@ -5857,7 +6112,7 @@ function renderCurrentView(){
   }else if(state.view==='search'){
     renderFileSearch();
   }else if(state.view==='media'){
-    setMediaTab(state.media.tab);
+    if(state.media.tab!=='portal') renderMediaLists();
   }else if(state.view==='stickies'){
     renderStickyProjects();
     renderStickyNotes();
@@ -6675,7 +6930,7 @@ function renderNotes(){
   const bottomCount=Math.max(0,allItems.length-end);
   const bottomSpacer=bottomCount ? `<div class="virtual-spacer" style="height:${bottomCount*NOTE_ROW_HEIGHT}px"></div>` : '';
   list.innerHTML=allItems.length ? `${topSpacer}${items.map(item=>{
-    const displayContent=noteDisplayContent(item);
+    const displayContent=cardTextPreview(noteDisplayContent(item));
     const attachments=renderNoteAttachments(item.attachments||[]);
     const title=visibleNoteTitle(item.title);
     return `
@@ -8551,7 +8806,7 @@ function showUpdateDialog(){
   showModal(`
     <div data-update-dialog>
       <div class="modal-header"><h3>软件更新</h3><button class="modal-close" id="closeModal">×</button></div>
-      <div class="update-version-line"><b>玄念 ${escapeHtml(update.currentVersion || '9.3.1')}</b><span>${hasNewerUpdateVersion(update)?`最新版本 ${escapeHtml(update.version)}`:'稳定更新通道'}</span></div>
+      <div class="update-version-line"><b>玄念 ${escapeHtml(update.currentVersion || '9.3.4')}</b><span>${hasNewerUpdateVersion(update)?`最新版本 ${escapeHtml(update.version)}`:'稳定更新通道'}</span></div>
       <div class="modal-message">${escapeHtml(updateStatusText())}</div>
       <p class="update-network-tip">提示：开启 VPN 后再检测更新，结果会更加准确。</p>
       ${busy||downloaded?`<div class="update-progress"><span style="width:${downloaded?100:progress}%"></span></div>`:''}
@@ -8569,8 +8824,9 @@ function showUpdateDialog(){
 async function runUpdateAction(){
   const status=effectiveUpdateStatus();
   if(status==='downloaded'){
-    await api.installUpdate();
-    if(state.update?.manualInstall) closeModal();
+    const launched=await api.installUpdate();
+    if(launched&&state.update?.manualInstall) closeModal();
+    if(!launched) toast('更新尚未开始，请检查资料保存状态和安装包');
     return;
   }
   const shouldDownload=status==='available'||(status==='error'&&state.update?.retryAction==='download'&&!!state.update?.version);

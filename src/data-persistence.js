@@ -18,29 +18,20 @@ function temporaryPath(file, label = 'tmp') {
 }
 
 async function replaceFile(source, target) {
-  try {
-    await fs.promises.rename(source, target);
-  } catch (error) {
-    if (!['EEXIST', 'EPERM', 'EACCES'].includes(error?.code)) throw error;
-    await fs.promises.unlink(target).catch((unlinkError) => {
-      if (unlinkError?.code !== 'ENOENT') throw unlinkError;
-    });
-    await fs.promises.rename(source, target);
+  // Windows may briefly lock a file being indexed. Never unlink a valid
+  // destination to work around a rename failure: a second failure would
+  // otherwise leave neither the old nor the new version in place.
+  for (let attempt = 0; ; attempt++) {
+    try { return await fs.promises.rename(source, target); }
+    catch (error) {
+      if (attempt >= 4 || !['EEXIST', 'EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 25 * (2 ** attempt)));
+    }
   }
 }
 
 function replaceFileSync(source, target) {
-  try {
-    fs.renameSync(source, target);
-  } catch (error) {
-    if (!['EEXIST', 'EPERM', 'EACCES'].includes(error?.code)) throw error;
-    try {
-      fs.unlinkSync(target);
-    } catch (unlinkError) {
-      if (unlinkError?.code !== 'ENOENT') throw unlinkError;
-    }
-    fs.renameSync(source, target);
-  }
+  fs.renameSync(source, target);
 }
 
 async function createBackup(file) {

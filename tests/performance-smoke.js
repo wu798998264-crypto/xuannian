@@ -99,7 +99,7 @@ async function run() {
   const favoritesPackageSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'favorites-package.js'), 'utf8');
   const videoThumbnailSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'video-thumbnail.html'), 'utf8');
   const packageMetadata = require('../package.json');
-  assert(mainSource.includes(`app.setAppUserModelId('${packageMetadata.build.appId}')`), 'the Windows runtime identity must match the packaged shortcut so the taskbar uses the XuanNian logo');
+  assert(mainSource.includes(`const WINDOWS_APP_ID = '${packageMetadata.build.appId}'`) && mainSource.includes('app.setAppUserModelId(WINDOWS_APP_ID)') && mainSource.includes('appId: WINDOWS_APP_ID') && mainSource.includes('mainWindow.setSkipTaskbar(false)'), 'the Windows runtime identity must match the packaged shortcut so the taskbar uses the XuanNian logo');
   assert(!mainSource.includes('app.xuannian.desktop.rounded'), 'the obsolete rounded taskbar identity must not return');
   assert(favoritesBackupSource.includes("FAVORITES_BACKUP_FORMAT = 'xuannian-favorites-backup'"), 'favorites backup must use a dedicated portable format');
   assert(favoritesPackageSource.includes("favorites-data.json") && favoritesPackageSource.includes("manifest.json")
@@ -135,8 +135,10 @@ async function run() {
   assert(mainSource.includes('MEDIA_PORTAL_HISTORY_LIMIT = 20'), 'embedded media navigation history must remain bounded');
   assert(mainSource.includes('MEDIA_PORTAL_CACHE_LIMIT_BYTES = 128 * 1024 * 1024'), 'embedded website HTTP cache must remain bounded');
   assert(mainSource.includes("MEDIA_DOWNLOAD_HISTORY_FILE = 'xuannian-media-download-history.json'"), 'completed download history must be stored outside the main favorites data');
-  const historySanitizer = mainSource.slice(mainSource.indexOf('function sanitizeMediaDownloadHistory('), mainSource.indexOf('function mediaDownloadHistoryFile('));
+  const downloadsSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'media-downloads.js'), 'utf8');
+  const historySanitizer = downloadsSource.slice(downloadsSource.indexOf('function sanitizeMediaDownloadHistory('), downloadsSource.indexOf('function fingerprint('));
   assert(historySanitizer.includes("status === 'completed'") && !historySanitizer.slice(historySanitizer.lastIndexOf('.sort(')).includes('.slice('), 'completed download history must preserve every completed record');
+  assert(downloadsSource.includes('fingerprint(stat) === entry.fingerprint') && mainSource.includes('mediaDownloads().list(listOptions)'), 'downloaded files require a matching completion and file identity');
   assert(mainSource.includes('rememberCompletedMediaDownload(completedTask);'), 'completed downloads must be persisted before the renderer is notified');
   assert(mainSource.includes('showMediaDownloadNotification({ status: \'completed\'') && mainSource.includes("new Notification({ title, body, silent: false })"), 'completed downloads must trigger a native XuanNian notification from the real download completion event');
   assert(mainSource.includes("mode: 'video-download'") && mainSource.includes('downloadParsedMediaVideo'), 'video automation must parse before an explicit highest-quality download action');
@@ -176,7 +178,7 @@ async function run() {
   assert(mainSource.includes("ipcMain.handle('media:openCollection'") && /kind === 'media-folder'[\s\S]*?action\('open-folder', '打开文件夹'\)/.test(mainSource), 'media collection context menus must open their managed folder');
   assert(mediaLibrarySource.includes('async function scanMediaDirectory'), 'local media files must be derived from the selected folders');
   assert(mediaLibrarySource.includes('async function listManagedMediaFiles'), 'media scanning must enumerate only supported media files');
-  assert(mediaLibrarySource.includes("MEDIA_LIBRARY_KINDS = Object.freeze(['video', 'audio'])"), 'the media library must expose only video and music categories');
+  assert(mediaLibrarySource.includes("MEDIA_LIBRARY_KINDS = Object.freeze(['video', 'audio', 'image'])"), 'the local media library includes downloaded images');
   assert(mediaLibrarySource.includes('async function deleteMediaCollection'), 'media collections need a file-preserving delete path');
   assert(mediaLibrarySource.includes('movePathAcrossVolumes') && mediaLibrarySource.includes('preserved, folders, otherFiles'), 'deleting a media collection must preserve nested folders and non-media files');
   assert(!mediaLibrarySource.includes('收藏夹中包含子文件夹或非媒体文件'), 'complex collection contents must no longer block collection deletion');
@@ -188,7 +190,7 @@ async function run() {
 
   const indexSource = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   assert(!indexSource.includes('data-media-kind="image"'), 'the redundant image category must be removed from the media-library selector');
-  assert(mainSource.includes("mediaCollectionDirectory(rootPath, 'video'"), 'generated Douyin covers must be stored as video-associated files instead of recreating an image library category');
+  assert(mainSource.includes("mediaCollectionDirectory(rootPath, 'image'") && indexSource.includes('<option value="image">图片</option>'), 'cover downloads need the local image filter');
   assert(mainSource.includes("ipcMain.handle('media:clearDownloadHistory'") && indexSource.includes('clearMediaDownloadHistory()'), 'completed download history must support one-click clearing without touching media files');
   assert(indexSource.includes('id="mediaDownloadViewAll"') && indexSource.includes('async function openAllMediaDownloads()') && indexSource.includes("state.media.tab='downloads'") && indexSource.includes("switchView('media',{skipCoach:true})"), 'download history must offer a direct route to the complete downloaded-media list');
   const quickSource = fs.readFileSync(path.join(__dirname, '..', 'quick.html'), 'utf8');
@@ -231,33 +233,33 @@ async function run() {
   assert(indexSource.includes("api.showItemContextMenu('music-search-result'") && mainSource.includes("kind === 'music-search-result'"), 'right-clicking a music search result must expose playback, download, favorite-download and lyrics actions');
   assert(mainSource.includes("ipcMain.handle('media:downloadMusicLyrics'") && mainSource.includes('extractGequbaoLyrics') && mainSource.includes("mediaCollectionDirectory(downloadPath, 'audio')"), 'lyrics must be extracted from the selected result and saved beside downloaded music');
   assert(mainSource.includes('rememberCompletedMediaDownload(completedTask)') && mainSource.includes("taskId = `lyrics-${Date.now()}") && mainSource.includes("notifyMediaDownloadProgress(progressTask('downloading'))"), 'lyrics downloads must use the visible tracked-download pipeline and persist completed history');
-  assert(mediaLibrarySource.includes("'ape', 'lrc'") && mediaLibrarySource.includes('lyrics: isLyricsPath(entry.name)') && indexSource.includes("lyrics?'歌词':'音乐'"), 'downloaded LRC files must appear in the music list as lyrics');
+  assert(mediaLibrarySource.includes("'ape', 'lrc'") && mediaLibrarySource.includes('lyrics: isLyricsPath(entry.name)') && indexSource.includes("mediaKindLabel(lyrics?'lyrics':item.kind)") && indexSource.includes("lyrics:'歌词'"), 'downloaded LRC files must appear in the music list as lyrics');
   assert(indexSource.includes('canFavorite:!(item.lyrics') && mainSource.includes("options.canFavorite !== false") && mediaLibrarySource.includes("if (isLyricsPath(source)) return { ok: false"), 'lyrics must not expose or accept favorite actions');
   assert(indexSource.includes("mediaKindIcon(lyrics?'lyrics':item.kind)") && indexSource.includes("kind==='lyrics'") && mediaStyleSource.includes('.media-kind.lyrics'), 'lyrics rows must use a distinct document icon and color treatment');
   assert(mainSource.includes('async function openLocalFile(filePath)') && mainSource.includes("{ command: 'notepad.exe'") && mainSource.includes("args: ['-a', 'TextEdit', target]") && mainSource.includes('if (isLyricsPath(target) && await openLyricsInTextEditor(target))'), 'lyrics must open in a text editor without relying on an LRC file association');
   assert(indexSource.includes('data-music-preview=') && indexSource.includes('data-music-preview-audio') && indexSource.includes('previewMediaMusicVersion'), 'each music result must support inline playback with a seekable native audio control');
   assert(indexSource.includes('MEDIA_PORTAL_HEALTH_KEY') && indexSource.includes('recordMediaPortalFailure') && indexSource.includes('MEDIA_PORTAL_IMMEDIATE_DAILY_FAILURES') && indexSource.includes('nextHealthyMediaPortalIndex'), 'verified site failures must be skipped for the rest of the local day without treating one content failure as a site outage');
   assert(!indexSource.includes('高清音质') && indexSource.includes('handleMediaMusicResultAction(Number(action.dataset.musicIndex),action.dataset.musicAction)'), 'music result actions must route directly without exposing an unverified high-quality option');
-  assert(mainSource.includes('startMediaExternalAudioTracker') && mainSource.includes('providerLabel') && mainSource.includes('importExternalAudioTracker'), 'external cloud-drive audio downloads must be tracked and imported without recursive disk scanning');
+  assert(!mainSource.includes('startMediaExternalAudioTracker') && !mainSource.includes('importExternalAudioTracker') && !mainSource.includes('listMediaCollections(directories.downloadPath'), 'never import browser or client downloads');
   assert(mainSource.includes("mediaPortalPendingTask(job, 'queued'") && mainSource.includes("mediaPortalPendingTask(job, 'preparing'") && mainSource.includes('claimMediaPortalTaskId'), 'ordinary music downloads must use one visible task from enqueue through the real file transfer');
-  assert(mainSource.includes("providerLabel = '云盘客户端'") && mainSource.includes('等待${tracker.providerLabel}下载'), 'cloud-drive music tasks must identify the launched provider while waiting for a local file');
+  assert(!mediaLibrarySource.includes('scanMediaDirectory(downloadDirectory') && downloadsSource.includes('external-media-'), 'shared folders and old external imports must stay out of downloads');
   assert(indexSource.includes('id="mediaVideoManualPortal"') && indexSource.includes('id="mediaMusicManualPortal"') && indexSource.includes('offerMediaManualPortal'), 'media pages must expose a conditional original-site control after automatic handling fails');
   assert(indexSource.includes("const nextIndex=currentIndex+1<routes.length?currentIndex+1:-1") && indexSource.includes("let portalIndex=Number.isInteger(routeSelection)?routeSelection:0"), 'each video request must actually try the primary route and every configured fallback before manual handling');
   assert(mediaStyleSource.includes('.media-manual-portal{width:28px;height:28px;margin-left:auto') && indexSource.includes("video.hidden=false") && indexSource.includes("music.hidden=false"), 'manual-site controls must remain visible at the right edge without changing automatic fallback behavior');
   assert(indexSource.includes('id="mediaAutomationProgress"') && indexSource.includes('onMediaPortalProgress'), 'native media pages must display parser and countdown progress');
-  assert(mediaStyleSource.includes('.media-music-results{height:100%;min-height:0;overflow:auto;padding:2px;'), 'music results must not reserve an obsolete blank header row');
+  assert(mediaStyleSource.includes('.media-music-results{flex:1;min-height:0;overflow:auto;') && indexSource.includes('id="mediaMusicPlayer"') && indexSource.includes('id="mediaMusicPlayerAudio"'), 'music results must scroll above the persistent audio controls');
   assert(indexSource.includes('id="mediaClearVideoInput"') && indexSource.includes('id="mediaClearMusicInput"') && indexSource.includes('clearMediaLaunchInput') && mediaStyleSource.includes('.media-launch-clear'), 'video and music inputs must expose in-field clear actions that reset stale results');
   assert(indexSource.includes('id="noteSidebarResizeHandle"') && indexSource.includes('bindNoteSidebarResize') && indexSource.includes('NOTE_SIDEBAR_WIDTH_KEY'), 'the favorite-category divider must resize horizontally and persist its width');
   assert(stickySource.includes('.project-slot{flex:1;min-width:0;height:100%') && stickySource.includes('-webkit-app-region:drag') && stickySource.includes('button,input,textarea,select'), 'the sticky title bar must remain draggable around the interactive category selector and action buttons');
   assert(indexSource.includes('.modal-backdrop.note-editor-backdrop{inset:1px 1px 1px 63px') && indexSource.includes('class="center-title-modal note-editor-pane"') && indexSource.includes("`,'note-editor')"), 'the favorite editor must fill the workspace to the right of the main navigation rail');
   assert(/id="mediaDirectShell"[\s\S]*?id="mediaAutomationProgress"/.test(indexSource) && indexSource.includes("const visible=progress.status==='running'"), 'media progress must stay in the content area and disappear immediately after success or failure');
   assert(indexSource.includes('id="mediaDownloadBubble"'), 'download progress must remain visible in the main window');
-  assert(!indexSource.includes('data-media-filters="downloads"'), 'media lists must use only the shared video/music selector');
-  assert(indexSource.includes('id="mediaKindHome"') && indexSource.includes('id="mediaKindToggle"') && indexSource.includes('id="mediaKindMenu"') && indexSource.includes('data-media-kind="video"') && indexSource.includes('data-media-kind="audio"'), 'media type control must split the current download-page entry from the dropdown selector');
+  assert(['downloads','favorites'].every(tab=>indexSource.includes('data-media-filter="'+tab+'"')) && indexSource.includes('function setMediaLocalKind(') && indexSource.includes('<option value="all">全部类型</option>'), 'each local list needs its own type filter with an all option');
+  assert(!/id="mediaKind(Home|Toggle|Menu)"/.test(indexSource) && /data-media-kind="audio"[\s\S]*?搜音乐[\s\S]*?data-media-kind="video"[\s\S]*?解析视频/.test(indexSource) && indexSource.includes("setMediaTab('portal',{focus:true})"), 'both online shortcuts must open their inputs directly from every local view');
   assert(/class="media-nav-left"[\s\S]*?id="mediaTabs"[\s\S]*?data-media-tab="downloads"[\s\S]*?data-media-tab="favorites"/.test(indexSource), 'downloaded media and favorites must form a left-side group in that order');
-  assert(/data-media-tab="downloads"[\s\S]*?<svg[\s\S]*?<span>已下载<\/span>/.test(indexSource) && /data-media-tab="favorites"[\s\S]*?<svg[\s\S]*?<span>收藏<\/span>/.test(indexSource), 'downloaded and favorite tabs must include distinguishing icons');
+  assert(/data-media-tab="downloads"[\s\S]*?<svg[\s\S]*?<span>已下载<\/span>/.test(indexSource) && /data-media-tab="favorites"[\s\S]*?<svg[\s\S]*?<span>我的收藏<\/span>/.test(indexSource), 'downloaded and favorite tabs must include distinguishing icons');
   assert(indexSource.includes('data-download-task-delete') && indexSource.includes('handleMediaDownloadTaskDoubleClick') && indexSource.includes('handleMediaDownloadTaskContextMenu'), 'download history must support delete, double-click open, and file context actions');
-  assert(!indexSource.includes('data-media-action="play"') && !indexSource.includes('const playAction='), 'downloaded media rows must not render the nonfunctional play-button column');
+  assert(indexSource.includes("action('open',lyrics?'打开歌词':'打开文件',fileActionIcon('open'))") && indexSource.includes('api.openPath(filePath,taskId)') && !indexSource.includes('mediaLocalAudio'), 'downloaded media must open in the default system app');
   assert(indexSource.includes("['queued','paused','interrupted'].includes(task.status)") && indexSource.includes('api.cancelMediaDownloadTask(task.id)') && indexSource.includes('knownSize'), 'queued, paused and interrupted downloads must expose a removable task action and show the size when known');
   assert(indexSource.includes('bindReliableMediaButton') && mainSource.includes('!parsed.embeddedPreview') && mediaStyleSource.includes('display:inline-flex;align-items:center;justify-content:center'), 'video actions must hide the native browser layer and use their full visible button bounds');
   assert(indexSource.includes('id="createMediaCollectionFromPicker"') && indexSource.includes("api.createMediaCollection('favorites',kind,name)"), 'the favorite collection picker must support creating and selecting a new category');
@@ -265,7 +267,7 @@ async function run() {
   assert(/class="media-nav-right"[\s\S]*?id="mediaDownloadBubble"/.test(indexSource), 'the download record bubble must remain in the right-side navigation group');
   assert(!indexSource.includes('data-media-tab="portal"'), 'the redundant media download tab must be removed');
   assert(indexSource.includes('id="mediaDownloadsSearch"') && indexSource.includes('id="mediaFavoritesSearch"'), 'downloaded and favorite media lists need search fields');
-  assert(indexSource.includes('class="media-search-row"'), 'media file counts must share the search row');
+  assert(/class="media-list-footer"><span[^>]+id="mediaDownloadsSummary"/.test(indexSource) && /class="media-list-footer"><span[^>]+id="mediaFavoritesSummary"/.test(indexSource), 'each library list needs its own count footer');
   assert(indexSource.includes('function normalizeMediaDownloadHistory('), 'renderer must restore persisted completed-download history');
   assert(indexSource.includes("api.showItemContextMenu('note-category'"), 'right-clicking a favorite category must open its management menu');
   assert(indexSource.includes("api.showItemContextMenu('note-category-empty')"), 'right-clicking favorite category blank space must open its create menu');
@@ -294,7 +296,7 @@ async function run() {
   assert(indexSource.includes("api.showFileContextMenu(item.path)"), 'full-disk results must expose the local file context menu');
   assert(indexSource.includes('data-file-index="${index}" draggable="true"'), 'full-disk result rows must be draggable');
   assert(indexSource.includes("handleMediaFileDragStart(event,'downloads')") && indexSource.includes("handleMediaFileDragStart(event,'favorites')"), 'downloaded and favorite media rows must both start native file drags');
-  assert(indexSource.includes('function beginNativeFileDrag(') && indexSource.includes('api.startFileDrag?.(filePath)'), 'renderer file drags must cross the preload bridge');
+  assert(indexSource.includes('function beginNativeFileDrag(') && indexSource.includes('api.startFileDrag?.(filePath,taskId)') && indexSource.includes('handleMediaDownloadTaskDragStart'), 'renderer file drags must cross the preload bridge');
   assert(indexSource.includes('id="startClipboardBatchDelete"') && indexSource.includes('id="selectAllClipboardBatchDelete"') && indexSource.includes('id="confirmClipboardBatchDelete"') && indexSource.includes('id="cancelClipboardBatchDelete"'), 'clipboard toolbar must expose select-all, enter, confirm, and cancel batch-delete controls');
   assert(indexSource.includes('clipboardBatchDelete: {active:false,selectedIds:new Set(),revision:0,busy:false}'), 'clipboard batch selection must use persistent in-memory state');
   assert(indexSource.includes('function toggleClipboardBatchSelectAll()') && indexSource.includes('const visibleIds=filteredRecords().map'), 'clipboard select-all must operate on the current filtered result set');
@@ -304,7 +306,8 @@ async function run() {
   assert(indexSource.includes('function confirmMediaBatchDelete(tab)') && indexSource.includes('api.deleteLocalMediaBatch('), 'media batch deletion must persist through the native bulk API');
   assert(indexSource.includes('batchDelete:{') && indexSource.includes('selectedPaths:new Set()'), 'media batch selection must persist independently of virtual rows');
   assert(indexSource.includes("state.media.refreshTimer=setInterval"), 'local media deletion checks must run only while the local media view is active');
-  assert(mediaStyleSource.includes('.media-row{height:64px'), 'media rows need stable dimensions');
+  const rowHeight=Number(indexSource.match(/const MEDIA_LIBRARY_ROW_HEIGHT=(\d+);/)?.[1]);
+  assert(rowHeight>=56&&mediaStyleSource.includes('.media-row{height:'+rowHeight+'px'), 'virtual media row height must equal the CSS row height');
   assert(indexSource.includes('const FILE_THUMBNAIL_PREFETCH_ROWS = 10'), 'file thumbnails must prefetch exactly ten rows below the viewport');
   assert(indexSource.includes('const FILE_THUMBNAIL_MAX_PENDING_REQUESTS = 9'), 'abandoned native thumbnail requests must remain bounded');
   assert(indexSource.includes('function fileThumbnailWindowRange('), 'file thumbnail loading must use a bounded result-index window');

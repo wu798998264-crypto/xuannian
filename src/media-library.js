@@ -8,11 +8,11 @@ const AUDIO_EXTENSIONS = new Set([
   'mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'oga', 'opus', 'wma', 'aiff', 'ape', 'lrc',
 ]);
 const IMAGE_EXTENSIONS = new Set([
-  'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'avif',
+  'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'tif', 'tiff', 'avif', 'heic', 'heif',
 ]);
 const LYRICS_EXTENSIONS = new Set(['lrc']);
 const MEDIA_KIND_DIRECTORIES = Object.freeze({ video: '视频', audio: '音乐', image: '图片' });
-const MEDIA_LIBRARY_KINDS = Object.freeze(['video', 'audio']);
+const MEDIA_LIBRARY_KINDS = Object.freeze(['video', 'audio', 'image']);
 const MEDIA_LIST_CACHE_TTL_MS = 3000;
 const mediaCollectionCache = new Map();
 const mediaFilesCache = new Map();
@@ -463,8 +463,8 @@ async function listCollectionNames(directory, kind, options = {}) {
 }
 
 async function listMediaCollections(directory, options = {}) {
-  const [video, audio] = await Promise.all(MEDIA_LIBRARY_KINDS.map((kind) => listCollectionNames(directory, kind, options)));
-  return { video, audio };
+  const entries = await Promise.all(MEDIA_LIBRARY_KINDS.map(async kind => [kind, await listCollectionNames(directory, kind, options)]));
+  return Object.fromEntries(entries);
 }
 
 async function listManagedMediaFiles(directory, favorite = false, limit = 100000, options = {}) {
@@ -507,15 +507,16 @@ async function scanMediaDirectory(directory, favorite = false, limit = 2500, opt
   return items;
 }
 
-async function listMediaFiles(downloadDirectory, favoriteDirectory, options = {}) {
-  const cacheKey = `${normalizedPathKey(downloadDirectory)}\n${normalizedPathKey(favoriteDirectory)}`;
-  const now = Date.now();
+async function listMediaFiles(verifiedDownloads, favoriteDirectory, options = {}) {
+  // A shared download folder is never a source of truth. Only favorites are
+  // folder-based. Cache that scan separately from the completion registry.
+  const downloads = Array.isArray(verifiedDownloads) ? verifiedDownloads.filter(item => item.location === 'downloads') : [];
+  const cacheKey = normalizedPathKey(favoriteDirectory);
   const cached = mediaFilesCache.get(cacheKey);
-  if (!options.force && cached && cached.expiresAt > now) return cached.value;
-  const [downloads, favorites] = await Promise.all([
-    scanMediaDirectory(downloadDirectory, false, 2500, options),
-    scanMediaDirectory(favoriteDirectory, true, 2500, options),
-  ]);
+  const now = Date.now();
+  const favorites = !options.force && cached && cached.expiresAt > now
+    ? cached.value : await scanMediaDirectory(favoriteDirectory, true, 2500, options);
+  if (favorites !== cached?.value) mediaFilesCache.set(cacheKey, { value: favorites, expiresAt: now + MEDIA_LIST_CACHE_TTL_MS });
   const favoriteKeys = new Set(favorites.map((item) => normalizedPathKey(item.path)));
   const favoriteSignatures = new Set(favorites.map((item) => `${String(item.name || '').toLowerCase()}\n${Number(item.size || 0)}`));
   const seen = new Set();
@@ -523,13 +524,13 @@ async function listMediaFiles(downloadDirectory, favoriteDirectory, options = {}
   for (const item of [...favorites, ...downloads]) {
     if (!MEDIA_LIBRARY_KINDS.includes(item.kind)) continue;
     const key = normalizedPathKey(item.path);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const unique = item.location + ":" + key;
+    if (seen.has(unique)) continue;
+    seen.add(unique);
     const signature = `${String(item.name || '').toLowerCase()}\n${Number(item.size || 0)}`;
     items.push({ ...item, favorite: item.favorite || favoriteKeys.has(key) || favoriteSignatures.has(signature) });
   }
   const value = items.sort((left, right) => Number(right.modifiedAt || 0) - Number(left.modifiedAt || 0));
-  mediaFilesCache.set(cacheKey, { value, expiresAt: now + MEDIA_LIST_CACHE_TTL_MS });
   return value;
 }
 
@@ -704,6 +705,8 @@ module.exports = {
   listManagedMediaFiles,
   listMediaCollections,
   listMediaFiles,
+  mapWithConcurrency,
+  normalizedPathKey,
   invalidateMediaListCache,
   mediaKindForPath,
   mediaCollectionDirectory,

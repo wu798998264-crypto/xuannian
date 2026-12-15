@@ -87,8 +87,8 @@ async function run() {
     await window.webContents.executeJavaScript(`
       (()=>{
         const tab=${index % 2 === 0 ? "'downloads'" : "'favorites'"};
-        const kind=${index % 3 === 0 ? "'audio'" : "'video'"};
-        setMediaKind(kind);
+        const kind=['all','video','audio'][${index % 3}];
+        setMediaLocalKind(tab,kind);
         setMediaTab(tab);
         const list=document.querySelector(tab==='downloads'?'#mediaDownloadsList':'#mediaFavoritesList');
         list.scrollTop=(list.scrollHeight-list.clientHeight)*((${index}%20)/19);
@@ -105,8 +105,8 @@ async function run() {
       let maxDomNodes=0;
       while(performance.now()<deadline){
         const tab=iterations%2===0?'downloads':'favorites';
-        const kind=iterations%3===0?'audio':'video';
-        setMediaKind(kind);
+        const kind=['all','video','audio'][iterations%3];
+        setMediaLocalKind(tab,kind);
         setMediaTab(tab);
         const search=document.querySelector(tab==='downloads'?'#mediaDownloadsSearch':'#mediaFavoritesSearch');
         search.value=iterations%5===0?'endurance-'+(iterations%900):'';

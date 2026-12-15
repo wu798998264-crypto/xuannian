@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>玄念9.3.1快捷面板</title>
+  <title>玄念9.3.4快捷面板</title>
   <style>
     :root{--panel:#fff;--soft:#f6f6f6;--text:#262626;--muted:#888;--line:#e9e9e9;--black:#242424;--blue:#2d7dff;--green:#42b95d;--yellow:#d9a21e;--purple:#9c68e8;--scroll-track:#f0f0f0;--scroll-thumb:#cfcfcf}
     body.dark{--panel:#242424;--soft:#303030;--text:#f4f4f4;--muted:#aaa;--line:#3f3f3f;--black:#efefef;--scroll-track:#303030;--scroll-thumb:#666}
@@ -174,6 +174,7 @@
   <div class="picker" id="picker"><div class="picker-box"><div class="picker-title" id="pickerTitle"></div><div class="picker-list" id="pickerList"></div></div></div>
   <script src="src/wheel-scroll.js"></script>
   <script src="src/attachment-paths.js"></script>
+  <script src="src/quick-records.js"></script>
   <script src="src/note-order.js"></script>
   <script src="src/note-drag.js"></script>
   <script>
@@ -183,7 +184,17 @@
     const savedQuickTab=localStorage.getItem('xuannian.quick.tab');
     const state = { records: [], projects: [], notes: [], stickyProjects: [], stickyNotes: [], pinnedIds: new Set(), projectId: null, draggedNoteId: null, tab: savedQuickTab==='notes'?'notes':'clipboard', clipType: 'all', quickSearch: '', hotkeyParts: [], settings: {}, videoThumbObserver: null, noteVirtualStart: -1, renderFrame: null, noteFilterCache: null };
     const QUICK_NOTE_ROW_HEIGHT=152;
-    const QUICK_NOTE_WINDOW_SIZE=36;
+    const QUICK_NOTE_WINDOW_SIZE=20;
+    const RECORD_BATCH=12;
+    let recordLimit=RECORD_BATCH;
+    let recordVersion=0;
+    let quickLoadGeneration=0;
+    let pendingRecordPackets=null;
+    const recordSearchIndex=new WeakMap();
+    function shortPreview(text){
+      const value=String(text||'');
+      return value.length>384 ? value.slice(0,384)+'…' : value;
+    }
     const QUICK_NOTE_OVERSCAN=5;
     const labels = { text:'文本', image:'图片', link:'链接', file:'文件' };
     function escapeHtml(str=''){ return String(str).replace(/[&<>'"]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[m])); }
@@ -554,8 +565,13 @@
     }
     function recordMatchesSearch(item, query){
       if(!query) return true;
-      const files=(Array.isArray(item?.files) ? item.files : []).join(' ');
-      return [labels[item?.type] || item?.type, item?.content, item?.sizeText, files].filter(Boolean).join(' ').toLowerCase().includes(query);
+      let key=recordSearchIndex.get(item);
+      if(key===undefined){
+        const files=(Array.isArray(item?.files) ? item.files : []).join(' ');
+        key=[labels[item?.type] || item?.type, item?.content, item?.sizeText, files].filter(Boolean).join(' ').toLowerCase();
+        recordSearchIndex.set(item,key);
+      }
+      return key.includes(query);
     }
     function noteMatchesSearch(item, query){
       if(!query) return true;
@@ -629,28 +645,68 @@
       state.settings = { ...(state.settings || {}), ...(settings || {}) };
       applyTheme(state.settings.theme || 'light');
     }
-    function renderRecords(){
-      resetVideoThumbObserver($('#recordList'));
+    function renderRecords(append=false,changedRecords=null){
+      const list=$('#recordList');
+      if(!append&&list.scrollTop<150) recordLimit=RECORD_BATCH;
       $$('.filter').forEach(btn=>btn.classList.toggle('active', btn.dataset.filter===state.clipType));
       const query=normalizedSearch();
-      const items = state.records
-        .filter(item=>state.clipType==='all' || item.type===state.clipType)
-        .filter(item=>recordMatchesSearch(item, query))
-        .slice(0,80);
+      const items=[];
+      const from=append?list.querySelectorAll('[data-record]').length:0;
+      for(const item of state.records){
+        if(state.clipType!=='all'&&item.type!==state.clipType) continue;
+        if(!recordMatchesSearch(item,query)) continue;
+        items.push(item);
+        if(items.length>recordLimit) break;
+      }
+      list.dataset.more=String(items.length>recordLimit);
       const pinnedRecordIds=new Set((state.stickyNotes||[])
         .filter(item=>item.sourceRecordId&&state.pinnedIds.has(item.id))
         .map(item=>item.sourceRecordId));
-      $('#recordList').innerHTML = items.length ? items.map(item=>{
-        const mediaText=item.type==='image' && item.content && item.content!=='图片内容' ? `<div class="text">${escapeHtml(item.content || '')}</div>` : '';
+      const renderItem=item=>{
+        const mediaText=item.type==='image' && item.content && item.content!=='图片内容' ? `<div class="text">${escapeHtml(shortPreview(item.content))}</div>` : '';
         const pinned=pinnedRecordIds.has(item.id);
         return `
         <div class="item" data-record="${item.id}">
           <div class="bar ${item.type}"></div>
-          <div class="item-main"><div class="item-head"><div class="title">${labels[item.type] || '文本'}</div></div>${['image','file'].includes(item.type) ? `${renderRecordThumbs(item)}${mediaText}` : renderColorAwareText(item.content || '')}<div class="time">${nowText(item.createdAt)}</div></div>
+          <div class="item-main"><div class="item-head"><div class="title">${labels[item.type] || '文本'}</div></div>${['image','file'].includes(item.type) ? `${renderRecordThumbs(item)}${mediaText}` : renderColorAwareText(shortPreview(item.content))}<div class="time">${nowText(item.createdAt)}</div></div>
           <div class="item-actions"><button class="icon-btn ${pinned?'active':''}" data-pin-record="${item.id}" title="${pinned?'取消置顶':'置顶为便签'}">${iconSvg(pinned?'pinOff':'pin')}</button><button class="icon-btn" data-favorite-record="${item.id}" title="收藏">${iconSvg('bookmark')}</button></div>
         </div>`;
-      }).join('') : `<div class="empty">${query ? '没有匹配的剪切板记录' : '暂无剪切板记录'}</div>`;
-      $('#recordList').onclick=(event)=>{
+      };
+      const rows=items.slice(from,recordLimit);
+      if(append){
+        list.insertAdjacentHTML('beforeend',rows.map(renderItem).join(''));
+      }else if(rows.length&&Array.isArray(changedRecords)&&list.firstElementChild?.hasAttribute('data-record')){
+        // Retain rows and decoded thumbnails when a long list is already scrolled.
+        const keep=new Set(rows.map(row=>String(row.id)));
+        for(const record of changedRecords) keep.delete(String(record.id));
+        const existing=new Map();
+        for(const node of Array.from(list.children)){
+          if(keep.has(node.dataset.record)) existing.set(node.dataset.record,node);
+          else{ releaseVideoThumbnailResources(node); node.remove(); }
+        }
+        let cursor=list.firstElementChild;
+        for(const item of rows){
+          const node=existing.get(String(item.id));
+          if(node&&node===cursor) cursor=cursor.nextElementSibling;
+          else if(node) list.insertBefore(node,cursor);
+          else if(cursor) cursor.insertAdjacentHTML('beforebegin',renderItem(item));
+          else list.insertAdjacentHTML('beforeend',renderItem(item));
+        }
+      }else{
+        resetVideoThumbObserver(list);
+        list.innerHTML=rows.length?rows.map(renderItem).join(''):`<div class="empty">${query?'没有匹配的剪切板记录':'暂无剪切板记录'}</div>`;
+      }
+      bindImagePreview();
+      bindVideoThumbnails(list);
+    }
+    function bindRecordList(){
+      const list=$('#recordList');
+      list.addEventListener('scroll',()=>{
+        if(state.tab!=='clipboard'||list.dataset.more!=='true'||list.scrollTop+list.clientHeight<list.scrollHeight-380) return;
+        recordLimit+=RECORD_BATCH;
+        renderRecords(true);
+      },{passive:true});
+      list.onclick=(event)=>{
         const pin=event.target.closest('[data-pin-record]');
         if(pin){ event.stopPropagation(); toggleRecordPin(pin.dataset.pinRecord); return; }
         const fav=event.target.closest('[data-favorite-record]');
@@ -679,8 +735,6 @@
         }else if(action==='open'&&targetPath) await api.openPath?.(targetPath);
         else if(action==='reveal'&&targetPath) await api.showItemInFolder?.(targetPath);
       };
-      bindImagePreview();
-      bindVideoThumbnails($('#recordList'));
     }
     function renderProjects(){
       $('#projectList').innerHTML = state.projects.map(p=>`<button class="project ${p.id===state.projectId?'active':''}" data-project="${p.id}">${escapeHtml(p.name)}</button>`).join('');
@@ -770,7 +824,7 @@
       const bottomCount=Math.max(0,allItems.length-end);
       const bottomSpacer=bottomCount ? `<div class="virtual-spacer" style="height:${bottomCount*QUICK_NOTE_ROW_HEIGHT}px"></div>` : '';
       list.innerHTML = allItems.length ? `${topSpacer}${items.map(item=>{
-        const displayContent=noteDisplayContent(item);
+        const displayContent=shortPreview(noteDisplayContent(item));
         const title=visibleNoteTitle(item.title);
         return `<div class="item${item.id===state.draggedNoteId?' dragging':''}" data-note="${item.id}" title="点击复用，上下拖动调整顺序">
           <div class="bar text"></div>
@@ -966,27 +1020,70 @@
       input.value='';
       await loadData();
     }
-    async function loadData(){
-      const [records, projects, notes, stickyProjects, stickyNotes, settings, pinnedIds] = await Promise.all([
-        api.getRecords?.() || [],
-        api.getNoteProjects?.() || [],
-        api.getNotes?.() || [],
-        api.getStickyProjects?.() || [],
-        api.getStickyNotes?.() || [],
-        api.getSettings?.() || {},
-        api.getPinnedStickyIds?.() || [],
-      ]);
-      state.records = Array.isArray(records) ? records : [];
-      state.projects = Array.isArray(projects) ? projects : [];
-      state.notes = Array.isArray(notes) ? notes : [];
-      state.stickyProjects = Array.isArray(stickyProjects) ? stickyProjects : [];
-      state.stickyNotes = Array.isArray(stickyNotes) ? stickyNotes : [];
-      state.pinnedIds = new Set(Array.isArray(pinnedIds) ? pinnedIds : []);
-      applySettings(settings || {});
-      state.projectId = state.projects.some(item=>item.id===state.projectId) ? state.projectId : (state.projects[0]?.id || null);
-      switchTab(state.tab || 'clipboard');
-      bindImagePreview();
-      bindVideoThumbnails();
+    function applyQuickRecords(packet){
+      if(packet?.version<=recordVersion) return;
+      // Apply updates that cross a snapshot in sequence, before painting once.
+      if(pendingRecordPackets){
+        pendingRecordPackets.push(packet);
+        return;
+      }
+      const next=window.XuanNianQuickRecords.merge(state.records,recordVersion,packet);
+      if(!next){
+        loadData(true);
+        return;
+      }
+      recordVersion=packet.version;
+      state.records=next;
+      if(state.tab==='clipboard') renderRecords(false,packet.changed);
+    }
+    async function loadData(reset=false){
+      const generation=++quickLoadGeneration;
+      pendingRecordPackets=[];
+      try{
+        const firstPage=generation===1&&state.tab==='clipboard'?RECORD_BATCH:0;
+        const snapshot=await api.getQuickSnapshot?.(reset?0:recordVersion,firstPage);
+        if(generation!==quickLoadGeneration) return;
+        if(snapshot){
+          state.projects=snapshot.noteProjects||[];
+          state.stickyNotes=snapshot.stickyNotes||[];
+          state.stickyProjects=snapshot.stickyProjects||[];
+          state.pinnedIds=new Set(snapshot.pinnedIds||[]);
+          applySettings(snapshot.settings||{});
+          if(snapshot.initialRecords){
+            state.records=snapshot.initialRecords;
+            if(state.tab==='clipboard') renderRecords();
+            // Full text is already present for the visible rows. Read the
+            // remaining rows immediately, preserving any typed search query.
+            return loadData(true);
+          }
+          let records=window.XuanNianQuickRecords.merge(state.records,recordVersion,snapshot.records);
+          let version=snapshot.records.version;
+          for(const packet of pendingRecordPackets){
+            if(!records||packet.version<=version) continue;
+            records=window.XuanNianQuickRecords.merge(records,version,packet);
+            version=packet.version;
+          }
+          if(!records){
+            if(!reset) return loadData(true);
+            throw new Error('快捷面板数据同步失败');
+          }
+          recordVersion=version;
+          state.records=records;
+          state.notes=snapshot.notes||[];
+        }else{
+          const [records,projects,notes,stickyProjects,stickyNotes,settings,pinnedIds]=await Promise.all([
+            api.getRecords?.(),api.getNoteProjects?.(),api.getNotes?.(),api.getStickyProjects?.(),
+            api.getStickyNotes?.(),api.getSettings?.(),api.getPinnedStickyIds?.()
+          ]);
+          if(generation!==quickLoadGeneration) return;
+          Object.assign(state,{records:records||[],projects:projects||[],notes:notes||[],stickyProjects:stickyProjects||[],stickyNotes:stickyNotes||[],pinnedIds:new Set(pinnedIds||[])});
+          applySettings(settings||{});
+        }
+        state.projectId=state.projects.some(item=>item.id===state.projectId)?state.projectId:(state.projects[0]?.id||null);
+        switchTab(state.tab||'clipboard');
+      }finally{
+        if(generation===quickLoadGeneration) pendingRecordPackets=null;
+      }
     }
     function bindImagePreview(){
       const pop=$('#hoverPreview');
@@ -1160,6 +1257,7 @@
     });
     $('#quickSearchInput').addEventListener('input', event=>{
       state.quickSearch=event.target.value;
+      if(state.tab==='clipboard') $('#recordList').scrollTop=0;
       if(state.tab==='notes'){
         $('#noteList').scrollTop=0;
         state.noteVirtualStart=-1;
@@ -1175,6 +1273,7 @@
       const btn=event.target.closest('[data-filter]');
       if(!btn) return;
       state.clipType=btn.dataset.filter;
+      $('#recordList').scrollTop=0;
       renderRecords();
     };
     document.addEventListener('keydown', e=>{
@@ -1185,12 +1284,21 @@
       state.records=Array.isArray(records) ? records : [];
       if(state.tab==='clipboard') renderRecords();
     });
+    api.onQuickRecords?.(applyQuickRecords);
     api.onQuickRefresh?.(loadData);
     api.onSettingsChanged?.(applySettings);
     api.onStickyPinState?.((ids)=>{
-      state.pinnedIds=new Set(Array.isArray(ids) ? ids : []);
-      if(state.tab==='clipboard') renderRecords();
-      if(state.tab==='notes') renderNotes();
+      const next=new Set(Array.isArray(ids) ? ids : []);
+      if(next.size===state.pinnedIds.size&&[...next].every(id=>state.pinnedIds.has(id))) return;
+      state.pinnedIds=next;
+      const mapped=new Set(state.stickyNotes.filter(item=>next.has(item.id)).map(item=>item.sourceRecordId));
+      for(const btn of $$('#recordList [data-pin-record],#noteList [data-pin-note]')){
+        const pinned=btn.dataset.pinNote?next.has(btn.dataset.pinNote):mapped.has(btn.dataset.pinRecord);
+        if(pinned===btn.classList.contains('active')) continue;
+        btn.classList.toggle('active',pinned);
+        btn.title=pinned?'取消置顶':(btn.dataset.pinNote?'置顶':'置顶为便签');
+        btn.innerHTML=iconSvg(pinned?'pinOff':'pin');
+      }
     });
     api.onQuickHotkey?.((parts)=>{ state.hotkeyParts = (parts || []).map(part=>part.length===1 ? part.toUpperCase() : part); });
     window.XuanNianWheelScroll?.bind({
@@ -1201,6 +1309,7 @@
         '.pane.active .projects',
       ],
     });
+    bindRecordList();
     loadData();
   </script>
 </body>

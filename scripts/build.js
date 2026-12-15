@@ -10,6 +10,11 @@ const builderTargets = requestedTargets.includes('nsis')
   : requestedTargets;
 const nativeHelpers = [
   {
+    source: path.join(projectDir, 'src', 'native', 'XuanNianUpgrade.cs'),
+    output: path.join(projectDir, 'src', 'native', 'XuanNianUpgrade.exe'),
+    references: ['System.Web.Extensions.dll'],
+  },
+  {
     source: path.join(projectDir, 'src', 'native', 'XuanNianClipboardHelper.cs'),
     output: path.join(projectDir, 'src', 'native', 'XuanNianClipboardHelper.exe'),
     references: ['System.Drawing.dll', 'System.Windows.Forms.dll'],
