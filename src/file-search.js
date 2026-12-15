@@ -227,7 +227,11 @@ class FileSearchService {
     this.isPackaged = !!options.isPackaged;
     this.activeQuery = null;
     this.queryGeneration = 0;
-    this.managedClientStarted = false;
+    this.managedClient = null;
+    this.windowsStatusFlight = null;
+    this.connectionFailures = 0;
+    this.closed = false;
+    this.log = options.log || (() => {});
     this.activeWindowsInstance = null;
     this.lastWindowsStatus = null;
     this.lastWindowsStatusAt = 0;
@@ -298,7 +302,9 @@ class FileSearchService {
       'language=2052',
       '',
     ].join('\r\n');
-    if (!fs.existsSync(configPath) || fs.readFileSync(configPath, 'utf8') !== config) {
+    // Everything persists volume and journal preferences here on clean exit.
+    // Replacing the entire file at every launch can force a fresh disk scan.
+    if (!fs.existsSync(configPath)) {
       fs.writeFileSync(configPath, config, 'utf8');
     }
     this.windowsEngine = {
@@ -331,7 +337,8 @@ class FileSearchService {
     this.helperPending.clear();
   }
 
-  handleHelperExit(error = new Error('搜索助手已退出')) {
+  handleHelperExit(error = new Error('搜索助手已退出'), child = this.helperProcess) {
+    if (child !== this.helperProcess) return;
     this.finishHelperStartup(error);
     this.failHelperRequests(error);
     this.helperProcess = null;
@@ -371,7 +378,7 @@ class FileSearchService {
 
   async startWindowsHelper(engine) {
     if (this.helperStartPromise) return this.helperStartPromise;
-    this.helperStartPromise = new Promise((resolve, reject) => {
+    const started = new Promise((resolve, reject) => {
       this.helperStartResolve = resolve;
       this.helperStartReject = reject;
       let child;
@@ -384,21 +391,24 @@ class FileSearchService {
       this.helperProcess = child;
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk) => {
+        if (this.helperProcess !== child) return;
         this.helperStdoutBuffer += chunk;
         const lines = this.helperStdoutBuffer.split(/\r?\n/);
         this.helperStdoutBuffer = lines.pop() || '';
         for (const line of lines) this.handleHelperLine(line);
       });
       child.stderr.on('data', () => {});
-      child.on('error', (error) => this.handleHelperExit(error));
-      child.on('close', () => this.handleHelperExit());
+      child.stdin.on('error', (error) => this.handleHelperExit(error, child));
+      child.on('error', (error) => this.handleHelperExit(error, child));
+      child.on('close', () => this.handleHelperExit(undefined, child));
       this.helperStartTimer = setTimeout(() => {
         const error = new Error('搜索助手启动超时');
         try { child.kill(); } catch {}
-        this.handleHelperExit(error);
+        this.handleHelperExit(error, child);
       }, 3000);
     });
-    return this.helperStartPromise;
+    if (this.helperProcess) this.helperStartPromise = started;
+    return started;
   }
 
   cancelHelperQueries() {
@@ -459,9 +469,9 @@ class FileSearchService {
 
   async windowsResultCount(engine, instance) {
     const result = await runCapture(engine.es, this.windowsArgs(instance, [
-      '-timeout', '2000', '-get-result-count', '*',
+      '-timeout', '350', '-n', '1', '-get-result-count',
     ]), { timeout: 3500 });
-    if (result.code !== 0) return { connected: false, count: 0, code: result.code };
+    if (result.code !== 0) return { connected: false, count: 0, code: result.code, timedOut: !!result.timedOut };
     const count = Number(String(result.stdout || '').replace(/[^0-9]/g, ''));
     return { connected: true, count: Number.isFinite(count) ? count : 0, code: 0 };
   }
@@ -475,23 +485,38 @@ class FileSearchService {
   }
 
   startManagedClient(engine) {
-    if (this.managedClientStarted) return;
-    this.managedClientStarted = true;
+    if (this.closed || this.managedClient) return;
     try {
       const child = spawn(engine.everything, [
         '-instance', EVERYTHING_INSTANCE,
         '-config', engine.config,
         '-startup',
       ], { detached: true, windowsHide: true, stdio: 'ignore' });
+      this.managedClient = child;
+      const disconnected = () => {
+        if (this.managedClient !== child) return;
+        this.managedClient = null;
+        if (this.activeWindowsInstance === EVERYTHING_INSTANCE) this.lastWindowsStatus = null;
+        if (!this.closed) this.log('file search client exited');
+      };
+      child.once('error', disconnected);
+      child.once('exit', disconnected);
       child.unref();
-    } catch {
-      this.managedClientStarted = false;
+    } catch (error) {
+      this.log('file search client could not start: ' + (error.code || 'unknown'));
     }
   }
 
   async getWindowsStatus(options = {}) {
     const now = Date.now();
     if (!options.force && this.lastWindowsStatus && now - this.lastWindowsStatusAt < 1200) return this.lastWindowsStatus;
+    if (!this.windowsStatusFlight) {
+      this.windowsStatusFlight = this.probeWindowsStatus().finally(() => { this.windowsStatusFlight = null; });
+    }
+    return this.windowsStatusFlight;
+  }
+
+  async probeWindowsStatus() {
     let engine;
     try {
       engine = this.ensureWindowsEngineFiles();
@@ -502,6 +527,7 @@ class FileSearchService {
     if (this.activeWindowsInstance !== EVERYTHING_INSTANCE) {
       const existing = await this.windowsResultCount(engine, '');
       if (existing.connected && existing.count > 0) {
+        this.connectionFailures = 0;
         this.activeWindowsInstance = '';
         this.lastWindowsStatus = {
           platform: 'win32', engine: 'everything', status: 'ready', ready: true,
@@ -522,10 +548,24 @@ class FileSearchService {
       return this.lastWindowsStatus;
     }
 
-    this.startManagedClient(engine);
-    await new Promise((resolve) => setTimeout(resolve, options.force ? 500 : 120));
-    const managed = await this.windowsResultCount(engine, EVERYTHING_INSTANCE);
     this.activeWindowsInstance = EVERYTHING_INSTANCE;
+    let managed = await this.windowsResultCount(engine, EVERYTHING_INSTANCE);
+    // A registered service alone does not accept queries. The per-user IPC
+    // client can disappear while the desktop app and service are still alive.
+    if (!managed.connected && !managed.timedOut && !this.managedClient && !this.closed) {
+      this.startManagedClient(engine);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      managed = await this.windowsResultCount(engine, EVERYTHING_INSTANCE);
+    }
+    // A large index can take minutes to load. A live client with a slow
+    // query is different from a client that repeatedly fails to start.
+    this.connectionFailures = managed.connected || managed.timedOut || this.managedClient ? 0 : this.connectionFailures + 1;
+    if (this.connectionFailures >= 3) {
+      this.connectionFailures = 0;
+      this.lastWindowsStatus = null;
+      return { platform: 'win32', engine: 'everything', status: 'error', ready: false, managed: true,
+        message: '文件索引进程未能启动。请检查玄念搜索组件是否可用，然后重试。' };
+    }
     this.lastWindowsStatus = managed.connected && managed.count > 0
       ? {
           platform: 'win32', engine: 'everything', status: 'ready', ready: true,
@@ -533,7 +573,7 @@ class FileSearchService {
         }
       : {
           platform: 'win32', engine: 'everything', status: 'indexing', ready: false,
-          managed: true, indexedItems: managed.count, message: '正在建立首次索引，请稍候',
+          managed: true, indexedItems: managed.count, message: '正在加载本机索引，完成后将自动继续搜索。',
         };
     this.lastWindowsStatusAt = Date.now();
     return this.lastWindowsStatus;
@@ -587,7 +627,6 @@ class FileSearchService {
       if (await this.isManagedServiceInstalled()) break;
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
-    this.managedClientStarted = false;
     this.lastWindowsStatus = null;
     return this.getWindowsStatus({ force: true });
   }
@@ -595,7 +634,7 @@ class FileSearchService {
   async prewarm() {
     if (this.platform !== 'win32') return this.getStatus();
     const status = await this.getWindowsStatus();
-    if (status.ready) {
+    if (status.ready && !this.closed) {
       const engine = this.ensureWindowsEngineFiles();
       await this.startWindowsHelper(engine);
     }
@@ -612,20 +651,17 @@ class FileSearchService {
     return true;
   }
 
-  async searchWindows(query, options) {
+  async searchWindows(query, options, generation, retried = false) {
+    const startedAt = Date.now();
+    const canceled = () => ({ platform: 'win32', engine: 'everything', status: 'canceled', ready: true,
+      query, results: [], truncated: false, elapsedMs: Date.now() - startedAt });
     const status = this.lastWindowsStatus?.ready
       ? this.lastWindowsStatus
       : await this.getWindowsStatus({ force: true });
+    if (generation !== this.queryGeneration) return canceled();
     if (!status.ready) return { ...status, query, results: [], truncated: false, elapsedMs: 0 };
     const engine = this.ensureWindowsEngineFiles();
     const instance = this.activeWindowsInstance ?? EVERYTHING_INSTANCE;
-    const startedAt = Date.now();
-    const generation = ++this.queryGeneration;
-    this.cancelHelperQueries();
-    if (this.activeQuery) {
-      try { this.activeQuery.kill(); } catch {}
-      this.activeQuery = null;
-    }
     try {
       const payload = await this.queryWindowsHelper(engine, instance, query, options, generation);
       if (generation !== this.queryGeneration) {
@@ -637,9 +673,12 @@ class FileSearchService {
         truncated: Number(payload.total || 0) > results.length,
         elapsedMs: Number(payload.elapsedMs || 0),
       };
-    } catch {
-      if (generation !== this.queryGeneration) {
-        return { platform: 'win32', engine: 'everything', status: 'canceled', ready: true, query, results: [], truncated: false, elapsedMs: Date.now() - startedAt };
+    } catch (error) {
+      if (generation !== this.queryGeneration) return canceled();
+      if (!retried && error.message === '文件索引进程未运行') {
+        this.lastWindowsStatus = null;
+        this.activeWindowsInstance = null;
+        return this.searchWindows(query, options, generation, true);
       }
     }
     const sortNames = { name: 'name', path: 'path', size: 'size', modified: 'date-modified' };
@@ -666,6 +705,9 @@ class FileSearchService {
     if (result.code !== 0 && result.code !== 9) {
       this.lastWindowsStatus = null;
       this.activeWindowsInstance = null;
+      if (!retried && (result.code === 8 || result.timedOut)) {
+        return this.searchWindows(query, options, generation, true);
+      }
       return {
         platform: 'win32', engine: 'everything', status: 'error', ready: false, query, results: [], truncated: false,
         elapsedMs: Date.now() - startedAt,
@@ -771,15 +813,20 @@ class FileSearchService {
       this.cancel();
       return { platform: this.platform, engine: this.platform === 'darwin' ? 'spotlight' : 'everything', status: 'idle', ready: true, query: '', results: [], truncated: false, elapsedMs: 0 };
     }
-    if (this.platform === 'win32') return this.searchWindows(query, options);
+    if (this.platform === 'win32') {
+      // Invalidate older requests before awaiting startup, even on a cold index.
+      this.cancel();
+      return this.searchWindows(query, options, this.queryGeneration);
+    }
     if (this.platform === 'darwin') return this.searchMac(query, options);
     return { platform: this.platform, engine: 'none', status: 'unsupported', ready: false, query, results: [], truncated: false, elapsedMs: 0, message: '当前系统暂不支持全盘查找' };
   }
 
   shutdown() {
+    this.closed = true;
     this.cancel();
     this.stopWindowsHelper();
-    if (this.platform !== 'win32' || !this.managedClientStarted) return;
+    if (this.platform !== 'win32' || !this.managedClient) return;
     try {
       const engine = this.ensureWindowsEngineFiles();
       const child = spawn(engine.everything, ['-instance', EVERYTHING_INSTANCE, '-exit'], {
@@ -787,7 +834,7 @@ class FileSearchService {
       });
       child.unref();
     } catch {}
-    this.managedClientStarted = false;
+    this.managedClient = null;
   }
 }
 

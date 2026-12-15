@@ -338,8 +338,8 @@ contextBridge.exposeInMainWorld('nativeAPI', {
   async getUpdateState() {
     return ipcRenderer.invoke('update:getState');
   },
-  async getFileSearchStatus() {
-    return ipcRenderer.invoke('search:status');
+  async getFileSearchStatus(force = false) {
+    return ipcRenderer.invoke('search:status', force === true);
   },
   async initializeFileSearch() {
     return ipcRenderer.invoke('search:initialize');

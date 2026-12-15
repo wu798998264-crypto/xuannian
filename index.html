@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <script>if(window.nativeAPI?.platform==='darwin') document.documentElement.classList.add('platform-mac');</script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>玄念9.3.4</title>
+  <title>玄念9.3.5</title>
   <link rel="icon" href="src/xuannian-logo-256.png" />
   <link rel="stylesheet" href="src/media-library.css" />
   <style>
@@ -1460,6 +1460,7 @@ const state = {
     selectedIndex:-1,
     virtualStart:-1,
     requestId:0,
+    statusId:0,
     debounceTimer:null,
     statusPollTimer:null,
     clickTimer:null,
@@ -1843,7 +1844,7 @@ function createBrowserFallbackAPI(){
     async deleteInspiration(id){ const data=read(); data.inspirations=data.inspirations.filter(x=>x.id!==id); write(data); return data.inspirations; },
     async getSettings(){ return read().settings; },
     async saveSettings(settings){ const data=read(); data.settings={...data.settings,...settings}; write(data); return data.settings; },
-    async getUpdateState(){ return {status:'current',revision:0,currentVersion:'9.3.4',version:'',percent:0,message:'浏览器预览版不检查更新',portable:false,manualInstall:false,platform:'browser',supported:false,repositoryUrl:'https://github.com/wu798998264-crypto/xuannian'}; },
+    async getUpdateState(){ return {status:'current',revision:0,currentVersion:'9.3.5',version:'',percent:0,message:'浏览器预览版不检查更新',portable:false,manualInstall:false,platform:'browser',supported:false,repositoryUrl:'https://github.com/wu798998264-crypto/xuannian'}; },
     async checkForUpdates(){ return this.getUpdateState(); },
     async downloadUpdate(){ return this.getUpdateState(); },
     async installUpdate(){ return false; },
@@ -1906,7 +1907,7 @@ function createUnifiedAPI(nativeApi, fallback){
     startFileDrag: (filePath,taskId)=> nativeApi.startFileDrag ? nativeApi.startFileDrag(filePath,taskId) : fallback.startFileDrag(filePath),
     setNativeTheme: (theme)=> nativeApi.setNativeTheme ? nativeApi.setNativeTheme(theme) : fallback.setNativeTheme(theme),
     getFileThumbnail: (filePath,size)=> nativeApi.getFileThumbnail ? nativeApi.getFileThumbnail(filePath,size) : fallback.getFileThumbnail(filePath,size),
-    getFileSearchStatus: ()=> nativeApi.getFileSearchStatus ? nativeApi.getFileSearchStatus() : fallback.getFileSearchStatus(),
+    getFileSearchStatus: force=> nativeApi.getFileSearchStatus ? nativeApi.getFileSearchStatus(force) : fallback.getFileSearchStatus(),
     initializeFileSearch: ()=> nativeApi.initializeFileSearch ? nativeApi.initializeFileSearch() : fallback.initializeFileSearch(),
     searchFiles: (query,options)=> nativeApi.searchFiles ? nativeApi.searchFiles(query,options) : fallback.searchFiles(query,options),
     cancelFileSearch: ()=> nativeApi.cancelFileSearch ? nativeApi.cancelFileSearch() : fallback.cancelFileSearch(),
@@ -2391,8 +2392,10 @@ function bindEvents(){
     state.noteVirtualStart=-1;
     scheduleRenderFrame('note-search', renderNotes);
   });
-  $('#fileSearchInput')?.addEventListener('input',()=>scheduleFileSearch());
+  $('#fileSearchInput')?.addEventListener('input',event=>{ if(!event.isComposing) scheduleFileSearch(); });
+  $('#fileSearchInput')?.addEventListener('compositionend',()=>scheduleFileSearch());
   $('#fileSearchInput')?.addEventListener('keydown',event=>{
+    if(event.isComposing) return;
     if(event.key==='Enter'){
       event.preventDefault();
       scheduleFileSearch({immediate:true});
@@ -2511,6 +2514,9 @@ function bindEvents(){
     const row=event.target.closest('.media-music-result[data-music-index]');
     if(row) previewMediaMusicVersion(Number(row.dataset.musicIndex));
   });
+  $$('.media-search-toolbar').forEach(toolbar=>toolbar.addEventListener('click',event=>{
+    if(!event.target.closest('input,button')) toolbar.querySelector('input')?.focus();
+  }));
   $('#mediaDownloadsSearch')?.addEventListener('input',()=>{ resetMediaListViewport('downloads'); renderMediaList('downloads',{force:true}); });
   $('#mediaFavoritesSearch')?.addEventListener('input',()=>{ resetMediaListViewport('favorites'); renderMediaList('favorites',{force:true}); });
   $('#clearMediaDownloadsSearch')?.addEventListener('click',()=>{
@@ -3446,8 +3452,8 @@ function renderFileSearch(){
       list.innerHTML=fileSearchStateMarkup('setup','启用极速全盘搜索','Windows 将请求一次系统授权，用于建立只包含文件信息的本机索引。','<button class="black-btn" id="initializeFileSearch" type="button">立即启用</button>');
       $('#initializeFileSearch')?.addEventListener('click',initializeFileSearch);
     }else if(['initializing','indexing','checking'].includes(status)){
-      summary.textContent=status==='indexing'?'正在建立索引':'正在连接索引';
-      list.innerHTML=fileSearchStateMarkup('loading',status==='indexing'?'正在建立首次索引':'正在连接本机索引',searchState.message||'请稍候');
+      summary.textContent=status==='indexing'?'正在加载索引':'正在连接索引';
+      list.innerHTML=fileSearchStateMarkup('loading',status==='indexing'?'正在加载文件索引':'正在连接本机索引',searchState.message||'请稍候');
     }else{
       summary.textContent='搜索不可用';
       list.innerHTML=fileSearchStateMarkup('error','暂时无法搜索',searchState.message||'请稍后重试','<button class="ghost-btn" id="retryFileSearch" type="button">重试</button>');
@@ -3525,25 +3531,34 @@ function pollFileSearchStatus(){
 
 async function loadFileSearchStatus({force=false}={}){
   stopFileSearchPolling();
-  if(!force && ['ready','searching'].includes(state.fileSearch.engineStatus)) return state.fileSearch.engineStatus;
-  state.fileSearch.engineStatus='checking';
-  state.fileSearch.message='正在连接本机索引';
-  renderFileSearch();
+  const search=state.fileSearch;
+  if(!force && ['ready','searching','checking','initializing'].includes(search.engineStatus)) return search.engineStatus;
+  const id=++search.statusId;
+  if(search.engineStatus!=='indexing'){
+    search.engineStatus='checking';
+    search.message='正在连接本机索引';
+    renderFileSearch();
+  }
   let result;
   try{
-    result=await api.getFileSearchStatus();
+    result=await api.getFileSearchStatus(force);
   }catch(error){
-    state.fileSearch.engineStatus='error';
-    state.fileSearch.message='无法连接本机文件索引，请稍后重试';
-    renderFileSearch();
-    return state.fileSearch.engineStatus;
+    result={status:'error',message:'无法连接本机文件索引，请稍后重试'};
   }
-  state.fileSearch.engineStatus=result?.status||'error';
-  state.fileSearch.message=result?.message||'';
+  if(id!==search.statusId || state.view!=='search') return;
+  if(search.engineStatus==='indexing' && result?.status==='indexing' && search.message===result.message){
+    pollFileSearchStatus();
+    return 'indexing';
+  }
+  search.engineStatus=result?.status||'error';
+  search.message=result?.message||'';
+  if(result?.ready && $('#fileSearchInput')?.value.trim()){
+    scheduleFileSearch({immediate:true});
+    return 'ready';
+  }
   renderFileSearch();
-  if(state.fileSearch.engineStatus==='indexing') pollFileSearchStatus();
-  if(result?.ready && state.fileSearch.query) scheduleFileSearch({immediate:true});
-  return state.fileSearch.engineStatus;
+  if(search.engineStatus==='indexing') pollFileSearchStatus();
+  return search.engineStatus;
 }
 
 async function initializeFileSearch(){
@@ -3552,7 +3567,8 @@ async function initializeFileSearch(){
     message:'Windows 会弹出一次系统授权窗口，用于安装本机文件名索引服务。索引只记录文件名、路径、大小和修改时间，不读取或上传文件内容。',
     confirmText:'继续启用',
   });
-  if(!confirmed) return;
+  if(!confirmed || state.view!=='search') return;
+  const id=++state.fileSearch.statusId;
   state.fileSearch.engineStatus='initializing';
   state.fileSearch.message='请在 Windows 授权窗口中选择“是”';
   renderFileSearch();
@@ -3560,11 +3576,9 @@ async function initializeFileSearch(){
   try{
     result=await api.initializeFileSearch();
   }catch(error){
-    state.fileSearch.engineStatus='error';
-    state.fileSearch.message='文件索引初始化失败，请确认系统授权后重试。';
-    renderFileSearch();
-    return;
+    result={status:'error',message:'文件索引初始化失败，请确认系统授权后重试。'};
   }
+  if(id!==state.fileSearch.statusId || state.view!=='search') return;
   state.fileSearch.engineStatus=result?.status||'error';
   state.fileSearch.message=result?.message||'';
   if(result?.status==='needs-initialization'){
@@ -3573,7 +3587,10 @@ async function initializeFileSearch(){
   }
   renderFileSearch();
   if(state.fileSearch.engineStatus==='indexing') pollFileSearchStatus();
-  if(result?.ready) $('#fileSearchInput')?.focus();
+  if(result?.ready){
+    $('#fileSearchInput')?.focus();
+    scheduleFileSearch({immediate:true});
+  }
 }
 
 function scheduleFileSearch({immediate=false}={}){
@@ -3588,24 +3605,31 @@ function scheduleFileSearch({immediate=false}={}){
   if(!query){
     state.fileSearch.results=[];
     state.fileSearch.truncated=false;
+    if(state.fileSearch.engineStatus==='searching') state.fileSearch.engineStatus='ready';
     Promise.resolve(api.cancelFileSearch()).catch(()=>{});
     renderFileSearch();
     return;
+  }
+  if(['ready','searching'].includes(state.fileSearch.engineStatus)){
+    state.fileSearch.engineStatus='searching';
+    state.fileSearch.results=[];
+    state.fileSearch.truncated=false;
+    renderFileSearch();
   }
   state.fileSearch.debounceTimer=setTimeout(runFileSearch,immediate?0:120);
 }
 
 async function runFileSearch(){
   const query=String($('#fileSearchInput')?.value||'').trim();
-  if(!query) return;
+  if(!query || state.view!=='search') return;
   if(state.fileSearch.engineStatus!=='ready' && state.fileSearch.engineStatus!=='searching'){
-    const status=await loadFileSearchStatus({force:true});
-    if(status!=='ready') return;
+    // A single status request owns resuming the latest input. Never submit
+    // the older captured value after a cold start or a view change.
+    if(!['checking','initializing','indexing'].includes(state.fileSearch.engineStatus)) await loadFileSearchStatus({force:true});
+    return;
   }
   const requestId=++state.fileSearch.requestId;
   state.fileSearch.query=query;
-  state.fileSearch.engineStatus='searching';
-  renderFileSearch();
   let result;
   try{
     result=await api.searchFiles(query,{
@@ -3622,7 +3646,13 @@ async function runFileSearch(){
     renderFileSearch();
     return;
   }
-  if(requestId!==state.fileSearch.requestId || result?.status==='canceled') return;
+  if(requestId!==state.fileSearch.requestId || state.view!=='search') return;
+  if(result?.status==='canceled'){
+    state.fileSearch.engineStatus='ready';
+    state.fileSearch.results=[];
+    renderFileSearch();
+    return;
+  }
   state.fileSearch.engineStatus=result?.status||'error';
   state.fileSearch.message=result?.message||'';
   state.fileSearch.results=Array.isArray(result?.results)?result.results:[];
@@ -6061,6 +6091,8 @@ async function switchView(view,{skipCoach=false}={}){
   hidePageCoach();
   if(previousView==='search' && view!=='search'){
     stopFileSearchPolling();
+    state.fileSearch.statusId+=1;
+    state.fileSearch.engineStatus='idle';
     clearTimeout(state.fileSearch.debounceTimer);
     clearTimeout(state.fileSearch.clickTimer);
     hideFileThumbnailPreview();
@@ -8806,37 +8838,51 @@ function showUpdateDialog(){
   showModal(`
     <div data-update-dialog>
       <div class="modal-header"><h3>软件更新</h3><button class="modal-close" id="closeModal">×</button></div>
-      <div class="update-version-line"><b>玄念 ${escapeHtml(update.currentVersion || '9.3.4')}</b><span>${hasNewerUpdateVersion(update)?`最新版本 ${escapeHtml(update.version)}`:'稳定更新通道'}</span></div>
+      <div class="update-version-line"><b>玄念 ${escapeHtml(update.currentVersion || '9.3.5')}</b><span>${hasNewerUpdateVersion(update)?`最新版本 ${escapeHtml(update.version)}`:'稳定更新通道'}</span></div>
       <div class="modal-message">${escapeHtml(updateStatusText())}</div>
-      <p class="update-network-tip">提示：开启 VPN 后再检测更新，结果会更加准确。</p>
+      <p class="update-network-tip">启动后自动检查更新。下载中断后可以续传，安装前会再次校验文件。</p>
       ${busy||downloaded?`<div class="update-progress"><span style="width:${downloaded?100:progress}%"></span></div>`:''}
       ${update.releaseNotes?`<div class="update-notes">${escapeHtml(update.releaseNotes)}</div>`:''}
       ${update.portable?'<p class="muted">便携版只会下载 Windows 便携文件，不会替换当前正在运行的文件；下载完成后请从下载位置运行新版本。</p>':(update.manualInstall&&update.platform==='darwin'?'<p class="muted">当前 macOS 包未使用 Apple Developer ID 正式签名，将只下载与本机芯片匹配的 DMG，不会下载 Windows 文件。</p>':'<p class="muted">更新只替换程序文件，不会删除剪切板记录、收藏及转存附件。安装完成需要重启玄念一次。</p>')}
-      <button class="ghost-btn update-repository-link" id="openUpdateRepository">手动下载链接：github.com/wu798998264-crypto/xuannian</button>
+      <button class="ghost-btn update-repository-link" id="openUpdateRepository">打开最新正式版下载页</button>
       <div class="modal-actions"><button class="ghost-btn" id="cancelUpdateModal">${busy?'后台继续':'稍后'}</button>${showAction?`<button class="black-btn" id="runUpdateAction">${actionText}</button>`:''}</div>
     </div>`);
   $('#closeModal').onclick=closeModal;
   $('#cancelUpdateModal').onclick=closeModal;
-  $('#openUpdateRepository').onclick=()=>api.openExternal(update.repositoryUrl||'https://github.com/wu798998264-crypto/xuannian');
+  $('#openUpdateRepository').onclick=()=>api.openExternal('https://github.com/wu798998264-crypto/xuannian/releases/latest');
   if($('#runUpdateAction')) $('#runUpdateAction').onclick=runUpdateAction;
 }
 
 async function runUpdateAction(){
   const status=effectiveUpdateStatus();
   if(status==='downloaded'){
-    const launched=await api.installUpdate();
-    if(launched&&state.update?.manualInstall) closeModal();
-    if(!launched) toast('更新尚未开始，请检查资料保存状态和安装包');
+    const action=$('#runUpdateAction');
+    if(action?.disabled) return;
+    if(action){ action.disabled=true; action.textContent='正在校验…'; }
+    try {
+      const launched=await api.installUpdate();
+      if(launched && state.update?.manualInstall && $('#modalBox [data-update-dialog]')) closeModal();
+      if(!launched) toast(state.update?.message||'更新尚未开始，请检查资料保存状态和安装包');
+    } catch {
+      toast('安装未启动，请重新检查更新。');
+    } finally {
+      if(action?.isConnected) showUpdateDialog();
+    }
     return;
   }
+  if(['checking','downloading'].includes(status)) return;
   const shouldDownload=status==='available'||(status==='error'&&state.update?.retryAction==='download'&&!!state.update?.version);
   state.update={...state.update,status:shouldDownload?'downloading':'checking',message:shouldDownload?'正在下载更新…':'正在检查更新…',percent:0};
   renderUpdateNav();
   showUpdateDialog();
-  const next=shouldDownload ? await api.downloadUpdate() : await api.checkForUpdates();
-  if(next) applyUpdateState(next);
+  try {
+    const next=shouldDownload ? await api.downloadUpdate() : await api.checkForUpdates();
+    if(next) applyUpdateState(next);
+  } catch {
+    state.update={...state.update,status:'error',retryAction:shouldDownload?'download':'check',message:'更新服务暂时未响应，请重试。'};
+  }
   renderUpdateNav();
-  showUpdateDialog();
+  if($('#modalBox [data-update-dialog]')) showUpdateDialog();
 }
 
 function resetModalPresentation(){

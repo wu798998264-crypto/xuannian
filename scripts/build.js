@@ -128,6 +128,26 @@ try {
     ...electronDistArg,
     ...(outputDir ? [`--config.directories.output=${outputDir}`] : []),
   ], { shell: true });
+  if (builderTargets.includes('nsis')) {
+    // The standard files list is reserved for NSIS. Portable clients can
+    // verify the matching EXE without depending on a second API request.
+    const yaml = require('js-yaml');
+    const out = outputDir || path.join(projectDir, 'dist');
+    const file = path.join(out, 'latest.yml');
+    const manifest = yaml.load(fs.readFileSync(file, 'utf8'));
+    const version = require('../package.json').version;
+    if (manifest.version !== version) throw Error('Unexpected Windows update version');
+    require('../src/release-feed.cjs').windowsInstaller(manifest);
+    const portable = path.join(out, 'XuanNian-' + version + '-Portable.exe');
+    const hash = require('crypto').createHash('sha512');
+    const fd = fs.openSync(portable, 'r');
+    try {
+      const buf = Buffer.allocUnsafe(1024 * 1024);
+      let n;
+      while ((n = fs.readSync(fd, buf, 0, buf.length, null))) hash.update(buf.subarray(0, n));
+    } finally { fs.closeSync(fd); }
+    fs.appendFileSync(file, '\n' + yaml.dump({ portableSize: fs.statSync(portable).size, portableSha512: hash.digest('base64') }, { lineWidth: -1 }));
+  }
 } finally {
   fs.writeFileSync(portableTemplate, cleanTemplate, 'utf8');
 }

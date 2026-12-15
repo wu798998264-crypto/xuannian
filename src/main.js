@@ -121,6 +121,8 @@ let tray;
 let isQuitting = false;
 let updateCheckTimer = null;
 let updateCheckInFlight = false;
+let updateDownloadFlight = null;
+let releaseFetch;
 let installedUpdaterInitialized = false;
 let portableUpdateDownload = null;
 let lastUpdateLogKey = '';
@@ -469,16 +471,19 @@ function normalizeReleaseNotes(notes) {
 
 function isTransientUpdateError(error) {
   const message = String(error?.message || error || '');
-  return /ERR_CONNECTION_RESET|ECONNRESET|ETIMEDOUT|ESOCKETTIMEDOUT|ERR_NETWORK_CHANGED|ERR_INTERNET_DISCONNECTED|socket hang up|network error|timeout|timed out/i.test(message);
+  return error?.retryable === true || /连接中断|超时|ERR_CONNECTION_|ECONNRESET|EAI_AGAIN|ETIMEDOUT|ESOCKETTIMEDOUT|ERR_TIMED_OUT|ERR_NETWORK_CHANGED|ERR_INTERNET_DISCONNECTED|socket hang up|network error|timeout|timed out|HTTP (?:408|429|50[0234])\b/i.test(message);
 }
 
 function formatUpdateError(error, phase = 'check') {
+  if (error?.code === 'ENOSPC') return '磁盘空间不足，请清理空间后重试下载。';
+  if (['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) return '更新文件被占用或无法写入，请关闭文件后重试。';
+  if (/sha512|checksum|完整性|摘要/i.test(error?.message)) return '安装包校验失败，已阻止安装。请重新下载。';
   if (isTransientUpdateError(error)) {
     return phase === 'download'
       ? '网络连接中断，请点击“重试下载”继续。'
       : '连接更新服务器失败，请稍后重试。';
   }
-  return error?.message || (phase === 'download' ? '下载更新失败，请稍后重试' : '检查更新失败，请稍后重试');
+  return phase === 'download' ? '下载更新失败，请重试或前往正式版下载页。' : '暂时无法获取更新信息，请重试或前往正式版下载页。';
 }
 
 function compareVersions(left, right) {
@@ -495,97 +500,49 @@ function hasKnownAppUpdate(state = updateState) {
   return !!state?.version && compareVersions(state.version, app.getVersion()) > 0;
 }
 
-function requestJson(url, redirects = 0) {
-  return new Promise((resolve, reject) => {
-    const request = https.get(url, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': `XuanNian/${app.getVersion()}`,
-        'X-GitHub-Api-Version': '2022-11-28',
-      },
-    }, (response) => {
-      const location = response.headers.location;
-      if (location && response.statusCode >= 300 && response.statusCode < 400 && redirects < 6) {
-        response.resume();
-        requestJson(new URL(location, url).toString(), redirects + 1).then(resolve, reject);
-        return;
-      }
-      let body = '';
-      response.setEncoding('utf8');
-      response.on('data', (chunk) => { body += chunk; });
-      response.on('end', () => {
-        if (response.statusCode < 200 || response.statusCode >= 300) {
-          reject(new Error(`GitHub 返回 ${response.statusCode}`));
-          return;
-        }
-        try {
-          resolve(JSON.parse(body));
-        } catch {
-          reject(new Error('更新信息格式无效'));
-        }
-      });
-    });
-    request.setTimeout(20000, () => request.destroy(new Error('检查更新超时')));
-    request.on('error', reject);
-  });
+const { downloadReleaseFile, createElectronReleaseFetch } = require('./release-download.cjs');
+
+function fetchUpdate(url, options) {
+  const {net, session} = require('electron');
+  releaseFetch ??= createElectronReleaseFetch(net, session.fromPartition('xuannian-release', {cache:false}));
+  return releaseFetch(url, options);
 }
 
-function downloadFile(url, destination, onProgress, redirects = 0) {
-  return new Promise((resolve, reject) => {
-    let failRequest = reject;
-    const request = https.get(url, {
-      headers: { 'User-Agent': `XuanNian/${app.getVersion()}` },
-    }, (response) => {
-      const location = response.headers.location;
-      if (location && response.statusCode >= 300 && response.statusCode < 400 && redirects < 8) {
-        response.resume();
-        downloadFile(new URL(location, url).toString(), destination, onProgress, redirects + 1).then(resolve, reject);
-        return;
-      }
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        response.resume();
-        reject(new Error(`下载更新失败（${response.statusCode}）`));
-        return;
-      }
-      const temporary = `${destination}.download`;
-      const total = Number(response.headers['content-length'] || 0);
-      let received = 0;
-      let settled = false;
-      fs.mkdirSync(path.dirname(destination), { recursive: true });
-      const output = fs.createWriteStream(temporary);
-      const fail = (error) => {
-        if (settled) return;
-        settled = true;
-        output.destroy();
-        try { fs.unlinkSync(temporary); } catch {}
-        reject(error);
-      };
-      failRequest = fail;
-      response.on('aborted', () => fail(new Error('下载连接中断')));
-      response.on('error', fail);
-      response.on('data', (chunk) => {
-        received += chunk.length;
-        if (total > 0) onProgress?.(Math.min(100, (received / total) * 100));
-      });
-      response.pipe(output);
-      output.on('finish', () => {
-        output.close(() => {
-          if (settled) return;
-          try {
-            if (fs.existsSync(destination)) fs.unlinkSync(destination);
-            fs.renameSync(temporary, destination);
-            settled = true;
-            resolve(destination);
-          } catch (error) {
-            fail(error);
-          }
-        });
-      });
-      output.on('error', fail);
-    });
-    request.setTimeout(30000, () => request.destroy(new Error('下载更新超时')));
-    request.on('error', (error) => failRequest(error));
-  });
+const { latest: latestReleaseFeed, manualRelease, windowsInstaller, verifyDownloaded } = require('./release-feed.cjs');
+let installerAsset = null;
+
+// electron-updater still validates the signature and owns caching and installation.
+// Keep partials outside its pending directory, which it clears on a network error.
+function enableResumableInstaller(updater) {
+  if (process.platform !== 'win32' || !updater.httpExecutor) return;
+  const executor = updater.httpExecutor;
+  const original = executor.download.bind(executor);
+  executor.download = async (url, destination, options) => {
+    const asset = installerAsset;
+    if (!asset || ![asset.url, latestReleaseFeed + asset.name].includes(url.href)) return original(url, destination, options);
+    const digest = Buffer.from(options.sha512 || '', 'base64').toString('hex');
+    if (asset.digest !== digest) throw Error('安装包摘要与发布清单不一致');
+
+    const directory = path.join(path.dirname(path.dirname(destination)), 'release-transfer');
+    await fs.promises.mkdir(directory,{recursive:true});
+    const verified = path.join(directory, digest + '.exe');
+    const controller = new AbortController();
+    const cancel = () => controller.abort(new Error('cancelled'));
+    options.cancellationToken.onCancel(cancel);
+    let previous = 0;
+    try {
+      await downloadReleaseFile({url:asset.url, destination:verified, size:asset.size, digest, algorithm:'sha512',
+        attempts:1, fetchImpl:fetchUpdate, signal:controller.signal, onProgress:transferred=>{
+          options.onProgress?.({total:asset.size,transferred,percent:100*transferred/asset.size,delta:Math.max(0,transferred-previous),bytesPerSecond:0});
+          previous=transferred;
+        }});
+      controller.signal.throwIfAborted();
+      await fs.promises.rename(verified,destination);
+      return destination;
+    } finally {
+      options.cancellationToken.removeListener('cancel',cancel);
+    }
+  };
 }
 
 function hasTrustedMacSignature() {
@@ -600,30 +557,15 @@ function hasTrustedMacSignature() {
 }
 
 async function checkManualPackageUpdate() {
-  const release = await requestJson(`https://api.github.com/repos/${UPDATE_OWNER}/${UPDATE_REPO}/releases/latest`);
-  const version = String(release?.tag_name || release?.name || '').replace(/^v/i, '').trim();
-  if (!version || compareVersions(version, app.getVersion()) <= 0) {
-    portableUpdateDownload = null;
-    return setUpdateState({ status: 'current', version: '', percent: 0, message: '当前已是最新版本', releaseNotes: '', downloadedFile: '' });
-  }
-  const assets = Array.isArray(release.assets) ? release.assets : [];
-  const expectedMacArch = process.arch === 'arm64' ? 'arm64' : 'x64';
-  const asset = process.platform === 'darwin'
-    ? assets.find((item) => new RegExp(`^XuanNian-\\d+\\.\\d+\\.\\d+-${expectedMacArch}\\.dmg$`, 'i').test(String(item?.name || '')))
-    : (assets.find((item) => /^XuanNian-\d+\.\d+\.\d+-Portable\.exe$/i.test(String(item?.name || '')))
-      || assets.find((item) => /便携版\.exe$/i.test(String(item?.name || ''))));
-  if (!asset?.browser_download_url) {
-    throw new Error(process.platform === 'darwin' ? `发布页中没有找到 ${expectedMacArch} 版 macOS 安装包` : '发布页中没有找到 Windows 便携版更新包');
-  }
-  portableUpdateDownload = { version, name: asset.name, url: asset.browser_download_url };
-  return setUpdateState({
-    status: 'available',
-    version,
-    percent: 0,
-    message: `发现新版本 ${version}`,
-    releaseNotes: normalizeReleaseNotes(release.body),
-    downloadedFile: '',
+  const { version, asset, notes } = await manualRelease({
+    fetchImpl: fetchUpdate, platform: process.platform,
+    arch: app.runningUnderARM64Translation ? 'arm64' : process.arch,
+    newer: version => compareVersions(version, app.getVersion()) > 0,
   });
+  portableUpdateDownload = asset || null;
+  if (!asset) return setUpdateState({ status: 'current', version: '', percent: 0, message: '当前已是最新版本', releaseNotes: '', downloadedFile: '' });
+  return setUpdateState({ status: 'available', version, percent: 0, message: '发现新版本 ' + version,
+    releaseNotes: normalizeReleaseNotes(notes), downloadedFile: '', retryAction: '' });
 }
 
 function initializeInstalledUpdater() {
@@ -635,6 +577,11 @@ function initializeInstalledUpdater() {
   // A full installer uses one stable transfer. Differential updates generate
   // many range requests and are much more likely to fail on unstable routes.
   autoUpdater.disableDifferentialDownload = true;
+  enableResumableInstaller(autoUpdater);
+  autoUpdater.disableWebInstaller = true;
+  autoUpdater.on('update-available', info => {
+    if (process.platform === 'win32') installerAsset = windowsInstaller(info);
+  });
   autoUpdater.logger = {
     info: (message) => runtimeLog(`updater ${message}`),
     warn: (message) => runtimeLog(`updater warning ${message}`),
@@ -660,13 +607,20 @@ function initializeInstalledUpdater() {
   }));
   autoUpdater.on('update-downloaded', (info) => setUpdateState({
     status: 'downloaded',
+    downloadedFile: info?.downloadedFile || '',
     version: info?.version || updateState.version,
     percent: 100,
-    message: '更新已下载，重启后即可完成安装',
+    message: '更新已下载。请保存编辑内容后点击“重启并安装”。',
     retryAction: '',
   }));
   autoUpdater.on('error', (error) => {
-    updateCheckInFlight = false;
+    if (updateCheckInFlight || updateDownloadFlight) return; // Report only after both routes or all attempts fail.
+    if (installingUpdate && isQuitting) {
+      isQuitting = false;
+      startClipboardWatcher();
+      setUpdateState({ status:'error', retryAction:'download', downloadedFile:'', message:'无法启动安装程序，请重新下载后重试。' });
+      return;
+    }
     const retryAction = updateState.status === 'downloading' || updateState.retryAction === 'download' ? 'download' : 'check';
     setUpdateState({ status: 'error', retryAction, message: formatUpdateError(error, retryAction) });
   });
@@ -676,24 +630,47 @@ async function checkForAppUpdates() {
   if (!app.isPackaged || !updateState.supported) {
     return setUpdateState({ status: 'current', message: app.isPackaged ? '当前系统暂不支持自动更新' : '开发预览版不检查更新' });
   }
-  if (updateCheckInFlight || updateState.status === 'downloading') return publicUpdateState();
+  if (updateCheckInFlight || updateDownloadFlight || installingUpdate || ['downloading','downloaded'].includes(updateState.status)) return publicUpdateState();
   updateCheckInFlight = true;
+  const previous = publicUpdateState();
   setUpdateState({ status: 'checking', version: '', releaseNotes: '', downloadedFile: '', retryAction: '', message: '正在检查更新…', percent: 0 });
   try {
     if (updateState.manualInstall) {
       return await checkManualPackageUpdate();
     }
     initializeInstalledUpdater();
-    await autoUpdater.checkForUpdates();
+    try {
+      await autoUpdater.checkForUpdates();
+    } catch (error) {
+      // A feed or tag endpoint can be unavailable while the published
+      // versioned assets and latest.yml are still reachable.
+      runtimeLog('update feed unavailable, retrying with the public release manifest');
+      autoUpdater.setFeedURL({ provider: 'generic', url: latestReleaseFeed, useMultipleRangeRequest: false });
+      try {
+        await autoUpdater.checkForUpdates();
+      } finally {
+        autoUpdater.setFeedURL({ provider:'github', owner:UPDATE_OWNER, repo:UPDATE_REPO });
+      }
+    }
     return publicUpdateState();
   } catch (error) {
+    if (hasKnownAppUpdate(previous)) {
+      const { revision, ...restore } = previous;
+      return setUpdateState(restore);
+    }
     return setUpdateState({ status: 'error', retryAction: 'check', message: formatUpdateError(error, 'check') });
   } finally {
     updateCheckInFlight = false;
   }
 }
 
-async function downloadAppUpdate() {
+function downloadAppUpdate() {
+  if (updateCheckInFlight || installingUpdate) return Promise.resolve(publicUpdateState());
+  if (!updateDownloadFlight) updateDownloadFlight = runAppDownload().finally(()=>{updateDownloadFlight=null;});
+  return updateDownloadFlight;
+}
+
+async function runAppDownload() {
   if (updateState.status === 'downloaded') return publicUpdateState();
   const retryingDownload = updateState.status === 'error' && updateState.retryAction === 'download' && !!updateState.version;
   if (updateState.status !== 'available' && !retryingDownload && !hasKnownAppUpdate()) return checkForAppUpdates();
@@ -701,19 +678,16 @@ async function downloadAppUpdate() {
     setUpdateState({ status: 'downloading', retryAction: 'download', message: retryingDownload ? '正在重试下载…' : '正在下载更新…', percent: 0 });
     if (updateState.manualInstall) {
       if (!portableUpdateDownload?.url) throw new Error('更新地址已失效，请重新检查更新');
-      const destination = path.join(app.getPath('downloads'), portableUpdateDownload.name);
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        try {
-          await downloadFile(portableUpdateDownload.url, destination, (percent) => {
-            setUpdateState({ status: 'downloading', percent, message: process.platform === 'darwin' ? '正在下载 macOS 更新…' : '正在下载 Windows 便携版更新…' });
-          });
-          break;
-        } catch (error) {
-          if (!isTransientUpdateError(error) || attempt === 1) throw error;
-          setUpdateState({ status: 'downloading', retryAction: 'download', percent: 0, message: '网络连接中断，正在自动重试…' });
-          await sleep(1000);
-        }
+      const folder = app.getPath('downloads');
+      await fs.promises.mkdir(folder, { recursive:true });
+      const parts = path.parse(portableUpdateDownload.name);
+      let destination = path.join(folder, portableUpdateDownload.name);
+      for (let i=1; fs.existsSync(destination) && !await verifyDownloaded(destination,portableUpdateDownload); i++) {
+        destination = path.join(folder, parts.name + ' (' + i + ')' + parts.ext);
       }
+      await downloadReleaseFile({...portableUpdateDownload, destination, fetchImpl:fetchUpdate, onProgress:bytes=>{
+        setUpdateState({status:'downloading',percent:100*bytes/portableUpdateDownload.size,message:process.platform==='darwin'?'正在下载 macOS 更新…':'正在下载 Windows 便携版更新…'});
+      }});
       return setUpdateState({
         status: 'downloaded',
         percent: 100,
@@ -723,7 +697,7 @@ async function downloadAppUpdate() {
       });
     }
     initializeInstalledUpdater();
-    const attempts = 2;
+    const attempts = 3;
     let lastError = null;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
@@ -733,7 +707,7 @@ async function downloadAppUpdate() {
       } catch (error) {
         lastError = error;
         if (!isTransientUpdateError(error) || attempt === attempts - 1) throw error;
-        setUpdateState({ status: 'downloading', retryAction: 'download', percent: 0, message: '网络连接中断，正在自动重试…' });
+        setUpdateState({ status: 'downloading', retryAction: 'download', message: '网络连接中断，正在自动重试…' });
         await sleep(1000);
       }
     }
@@ -749,16 +723,28 @@ async function installAppUpdate() {
   if (updateState.status !== 'downloaded' || installingUpdate) return false;
   installingUpdate = true;
   const automatic = !updateState.manualInstall;
-  if (automatic) stopClipboardWatcher();
+  let watcherStopped = false;
   try {
+    if (updateState.manualInstall || process.platform === 'win32') {
+      const asset = updateState.manualInstall ? portableUpdateDownload : installerAsset;
+      const file = updateState.manualInstall ? updateState.downloadedFile : autoUpdater.installerPath;
+      const valid = asset?.version === updateState.version && file === updateState.downloadedFile &&
+        await verifyDownloaded(file,asset).catch(()=>false);
+      if (!valid) {
+        if (automatic) await autoUpdater.downloadedUpdateHelper?.clear().catch(()=>{});
+        setUpdateState({ status:'error', retryAction:'download', percent:0, downloadedFile:'',
+          message:'安装包已移走或校验失败，请重新下载。' });
+        return false;
+      }
+    }
+    if (automatic) { stopClipboardWatcher(); watcherStopped = true; }
     await flushDataWrites(15000);
     if (dataWriter.hasPending() || recordsWriter.hasPending()) throw new Error('仍有资料等待保存');
-    if (launchAppUpdate()) return true;
-    throw new Error('未找到已下载的安装包');
+    return await launchAppUpdate();
   } catch (error) {
     runtimeLog('update postponed: ' + error.message);
     isQuitting = false;
-    if (automatic) startClipboardWatcher();
+    if (watcherStopped) startClipboardWatcher();
     setUpdateState({ status: 'downloaded', message: '已暂停更新，请确认资料保存完成、存储目录可用后重试。' });
     return false;
   } finally {
@@ -766,19 +752,20 @@ async function installAppUpdate() {
   }
 }
 
-function launchAppUpdate() {
+async function launchAppUpdate() {
   if (updateState.manualInstall) {
-    if (updateState.downloadedFile && fs.existsSync(updateState.downloadedFile)) {
-      if (process.platform === 'darwin') shell.openPath(updateState.downloadedFile);
-      else shell.showItemInFolder(updateState.downloadedFile);
-      return true;
+    if (process.platform === 'darwin' && !await shell.openPath(updateState.downloadedFile)) return true;
+    shell.showItemInFolder(updateState.downloadedFile);
+    if (process.platform === 'darwin') {
+      setUpdateState({status:'downloaded',message:'未能自动打开 DMG，已在访达中定位安装包，请手动打开。'});
+      return false;
     }
-    return false;
+    return true;
   }
   backupStartupData(storageFileForData(loadData()));
   isQuitting = true;
-  autoUpdater.quitAndInstall(false, true);
-  return true;
+  autoUpdater.quitAndInstall(process.platform === 'win32', true);
+  return isQuitting;
 }
 
 function initializeAutoUpdater() {
@@ -786,8 +773,18 @@ function initializeAutoUpdater() {
   const manualInstall = portable || (process.platform === 'darwin' && !hasTrustedMacSignature());
   updateState = { ...updateState, currentVersion: app.getVersion(), portable, manualInstall };
   if (app.isPackaged && updateState.supported && !manualInstall) initializeInstalledUpdater();
-  setTimeout(() => checkForAppUpdates(), 12000);
-  updateCheckTimer = setInterval(() => checkForAppUpdates(), UPDATE_CHECK_INTERVAL_MS);
+  if (!app.isPackaged || !updateState.supported) return;
+  // No forced exit. Once the user requests installation, the verified
+  // Windows setup restarts the application after the backup check.
+  const scheduledCheck = async () => {
+    if (isQuitting) return;
+    const state = await checkForAppUpdates();
+    if (isQuitting) return;
+    const wait = state.status === 'error' && state.retryAction === 'check' ? 5 * 60 * 1000 : UPDATE_CHECK_INTERVAL_MS;
+    updateCheckTimer = setTimeout(scheduledCheck, wait);
+    updateCheckTimer.unref?.();
+  };
+  updateCheckTimer = setTimeout(scheduledCheck, 12000);
   updateCheckTimer.unref?.();
 }
 
@@ -859,6 +856,7 @@ function showFileSearchWindow() {
 function getFileSearchService() {
   if (!fileSearchService) {
     fileSearchService = new FileSearchService({
+      log: runtimeLog,
       platform: process.platform,
       userDataPath: app.getPath('userData'),
       resourcesPath: process.resourcesPath,
@@ -8803,7 +8801,7 @@ app.on('before-quit', (event) => {
 app.on('will-quit', () => {
   runtimeLog('will-quit');
   if (updateCheckTimer) {
-    clearInterval(updateCheckTimer);
+    clearTimeout(updateCheckTimer);
     updateCheckTimer = null;
   }
   globalShortcut.unregisterAll();
@@ -8858,7 +8856,7 @@ ipcMain.handle('notes:reorder', async (event, projectId, orderedIds) => {
   return latest.notes;
 });
 
-ipcMain.handle('search:status', () => getFileSearchService().getStatus());
+ipcMain.handle('search:status', (_event, force) => getFileSearchService().getStatus({ force: force === true }));
 ipcMain.handle('search:initialize', () => getFileSearchService().initialize());
 ipcMain.handle('search:query', (_event, query, options = {}) => getFileSearchService().search(query, options));
 ipcMain.handle('search:cancel', () => getFileSearchService().cancel());
