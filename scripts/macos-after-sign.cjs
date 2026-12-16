@@ -41,7 +41,7 @@ exports.default = async function afterSign(context) {
 
 async function verify(app, version, arch) {
   if (process.platform !== 'darwin' || process.arch !== arch) throw Error('Verification requires the matching native Mac.');
-  const resources = path.join(app, 'Contents', 'Resources');
+  const resources = path.resolve(app, 'Contents', 'Resources');
   const root = path.join(resources, 'yunx');
   const expected = JSON.parse(fs.readFileSync(path.join(root, 'runtime-manifest.json'), 'utf8'));
   if (JSON.stringify(expected) !== JSON.stringify(manifest(root, arch))) throw Error('Packaged runtime manifest does not match.');
@@ -52,6 +52,15 @@ async function verify(app, version, arch) {
   run('lipo',[checker,'-verify_arch',arch==='arm64'?'arm64':'x86_64']);
   run('codesign',['--verify','--strict',checker]);
   if (typeof require(checker).available !== 'function') throw Error('Mac shortcut check is missing.');
+  // Repeat the native tests against the installed layout, including the
+  // signed helper outside the ASAR, before accepting the disk image.
+  const testOptions = {
+    env: { ...process.env, XUANNIAN_TEST_BUNDLE: path.join(resources,'app.asar') },
+    stdio: 'inherit', timeout: 180000,
+  };
+  run(process.execPath, [path.resolve(__dirname,'../tests/mac-hotkeys-electron.cjs'),'--native'], testOptions);
+  run(require('electron'), [path.resolve(__dirname,'../tests/mac-quick-panel-electron.js')], testOptions);
+  console.log('Verified packaged Mac shortcut settings and quick panel on '+arch);
   const java = path.join(root, 'runtime', 'runtime', 'bin', 'java');
   const response = run(java, ['-Djava.awt.headless=true', '-cp', `${path.join(root, 'classes')}:${path.join(root, 'runtime', 'app', '*')}`, 'YunxBridge'], { input: '{"action":"version"}\n' });
   const bridge = JSON.parse(response.trim());
