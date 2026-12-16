@@ -36,7 +36,11 @@ async function launch() {
     if (result.error) throw result.error;
     assert.equal(result.status, 0, 'Mac shortcut probe failed at ' + phase);
   };
-  const holder = spawn(electron,[__filename,'hold'],{ env, stdio:'inherit' });
+  const executable = path.join(profile,'mac-hotkey-holder');
+  const build = spawnSync('xcrun',['clang','-fobjc-arc','-framework','AppKit','-framework','Carbon',
+    path.join(__dirname,'fixtures','mac-hotkey-holder.m'),'-o',executable],{stdio:'inherit',timeout:60000});
+  assert.equal(build.status,0,'Could not build the exclusive shortcut holder');
+  const holder = spawn(executable,[profile],{ env, stdio:'inherit' });
   try {
     await until(() => {
       assert.equal(holder.exitCode,null,'Conflict holder failed');
@@ -71,27 +75,17 @@ const phase = process.argv[2];
 const fixture = path.join(profile,'玄念','xuannian-data.json');
 const readProfile = () => JSON.parse(fs.readFileSync(fixture,'utf8'));
 const timeout = setTimeout(() => { console.error('Shortcut test timed out',phase); app.exit(1); },95000);
-async function hold() {
-  const folder = path.join(profile,'holder');
-  fs.mkdirSync(folder);
-  app.setPath('userData',folder);
-  app.setPath('sessionData',folder);
-  await app.whenReady();
-  for (const name of ['Control+Alt+D','Command+Alt+Shift+P']) {
-    assert(globalShortcut.register(name,()=>{}),'Could not reserve '+name);
-  }
-  fs.writeFileSync(path.join(profile,'ready'),'');
-  await until(() => fs.existsSync(path.join(profile,'release')), 'release request',80000);
-  globalShortcut.unregisterAll();
-}
-
 async function probe() {
   app.setName('XuanNianMacShortcutProbe');
   app.setAppPath(root);
   app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
   const register = globalShortcut.register.bind(globalShortcut);
   require('./isolate-media-probe')(profile,root);
-  globalShortcut.register = register;
+  globalShortcut.register = (name,fn) => {
+    const registered=register(name,fn);
+    console.log('Native registration',phase,name,registered,globalShortcut.isRegistered(name));
+    return registered;
+  };
   clipboard.write = clipboard.writeText = clipboard.clear = () => {};
   app.whenReady().then(() => session.defaultSession.webRequest.onBeforeRequest(
     { urls:['http://*/*','https://*/*'] },(_,done)=>done({cancel:true})));
@@ -183,7 +177,7 @@ async function probe() {
   console.log('Mac settings phase passed:',phase,process.arch);
 }
 
-(phase==='hold'?hold():probe()).then(() => {
+probe().then(() => {
   clearTimeout(timeout);
   app.quit();
 }).catch(error => {
