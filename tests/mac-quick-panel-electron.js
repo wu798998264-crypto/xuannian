@@ -14,12 +14,13 @@ function verifyPolicy() {
     const calls = [];
     const window = Object.fromEntries(['setVisibleOnAllWorkspaces', 'showInactive', 'show', 'focus']
       .map(method => [method, (...args) => calls.push([method, ...args])]));
-    assert.deepEqual(quickWindowPlatformOptions(platform), platform === 'darwin' ? { type: 'panel' } : {});
+    window.webContents = { focus: () => calls.push(['pageFocus']) };
+    assert.deepEqual(quickWindowPlatformOptions(platform), platform === 'darwin' ? { type: 'panel', acceptFirstMouse: true } : {});
     configureQuickWindowPlatform(window, platform);
     showQuickWindowPlatform(window, platform);
     assert.deepEqual(calls, platform === 'darwin' ? [
       ['setVisibleOnAllWorkspaces', true, { visibleOnFullScreen: true, skipTransformProcessType: true }],
-      ['showInactive'], ['focus'],
+      ['showInactive'], ['focus'], ['pageFocus'],
     ] : [['show'], ['focus']]);
   }
   console.log('Quick window platform policy checks passed.');
@@ -57,11 +58,34 @@ function readStatus(file) {
 }
 
 async function verifyNativeMac() {
-  const { app, BrowserWindow, screen } = require('electron');
+  const { app, BaseWindow, clipboard, session } = require('electron');
   assert(app?.whenReady, 'Run this native macOS probe with Electron.');
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'xuannian-mac-quick-panel-'));
-  app.setPath('userData', path.join(temporary, 'user-data'));
-  app.on('window-all-closed', () => {});
+  const root = process.env.XUANNIAN_TEST_BUNDLE || path.resolve(__dirname,'..');
+  app.setName('XuanNianMacQuickWindowProbe');
+  app.setAppPath(root);
+  const addon = path.join(temporary,'quick-panel-click.node');
+  const node = execute('node',['-p','process.execPath']).trim();
+  const headers = path.resolve(path.dirname(node),'..','include','node');
+  execute('xcrun',['clang','-fobjc-arc','-bundle','-undefined','dynamic_lookup','-framework','AppKit',
+    '-I',headers,path.join(__dirname,'fixtures','mac-quick-panel-click.m'),'-o',addon]);
+  const {clickPanel} = require(addon);
+  require('./isolate-media-probe')(temporary,root);
+  let copies = 0;
+  clipboard.write = clipboard.writeText = clipboard.clear = () => { copies += 1; };
+  fs.writeFileSync(path.join(app.getPath('userData'),'xuannian-data.json'),JSON.stringify({
+    settings:{theme:'light'},
+    records:[{id:'r1',type:'text',content:'quick clipboard entry',createdAt:Date.now()}],
+    noteProjects:[{id:'cp1',name:'Test favorites'}],
+    notes:[{id:'n1',projectId:'cp1',type:'text',content:'favorite fixture',order:1,createdAt:Date.now()}],
+  }));
+  const windows = require(path.join(root,'src/application-window'));
+  const make = windows.createApplicationWindow;
+  windows.createApplicationWindow = options => make({...options,show:false,
+    webPreferences:{...options.webPreferences,backgroundThrottling:false}});
+  app.whenReady().then(() => session.defaultSession.webRequest.onBeforeRequest(
+    {urls:['http://*/*','https://*/*']},(_,done)=>done({cancel:true})));
+  require(path.join(root,'src/main'));
   let main;
   let panel;
   let host;
@@ -81,20 +105,17 @@ async function verifyNativeMac() {
       </dict></plist>`);
     execute('xcrun', ['swiftc', path.join(__dirname, 'fixtures', 'mac-quick-panel-host.swift'), '-o', executable]);
     await app.whenReady();
-    main = new BrowserWindow({ show: false, width: 640, height: 480 });
+    const find = name => BaseWindow.getAllWindows().find(w =>
+      w.webContents?.getURL().endsWith('/'+name+'.html') && !w.webContents.isLoading());
+    await waitUntil(() => find('index') && find('quick'), 'production windows');
+    main = find('index');
+    panel = find('quick');
+    const read = script => panel.webContents.executeJavaScript(script);
+    await waitUntil(() => read("!!document.querySelector('[data-record=r1]') && state.notes.length===1"),'loaded synthetic data');
     let mainShows = 0;
     let mainFocuses = 0;
     main.on('show', () => { mainShows += 1; });
     main.on('focus', () => { mainFocuses += 1; });
-    await main.loadURL('data:text/html,<title>Hidden XuanNian main fixture</title>');
-    panel = new BrowserWindow({
-      ...quickWindowPlatformOptions(),
-      width: 420, height: 180, show: false, frame: false,
-      resizable: false, skipTaskbar: true, alwaysOnTop: true,
-      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
-    });
-    configureQuickWindowPlatform(panel);
-    await panel.loadURL('data:text/html,<title>Quick panel fixture</title><input id="entry" autofocus placeholder="Quick panel keyboard input">');
     host = spawn(executable, [statusPath, String(process.pid)], { stdio: 'ignore' });
     let hostError;
     host.once('error', error => { hostError = error; });
@@ -111,11 +132,8 @@ async function verifyNativeMac() {
         await waitUntil(() => readStatus(statusPath).fullscreen === true, 'external application fullscreen Space', 15000);
         await waitUntil(() => frontmostPid() === host.pid, 'fullscreen external application activation');
       }
-      const point = screen.getCursorScreenPoint();
-      const area = screen.getDisplayNearestPoint(point).workArea;
-      panel.setBounds({ x: area.x + 80, y: area.y + 80, width: 420, height: 180 });
       const before = frontmostPid();
-      showQuickWindowPlatform(panel);
+      await main.webContents.executeJavaScript("nativeAPI.showQuickPanel()");
       await waitUntil(() => panel.isVisible() && panel.isFocused(), 'visible keyboard-focused panel');
       const panelWindowId = Number(panel.getMediaSourceId().split(':')[1]);
       assert(Number.isInteger(panelWindowId) && panelWindowId > 0, 'Panel did not expose its native window ID.');
@@ -132,13 +150,52 @@ async function verifyNativeMac() {
       assert.equal(mainShows, 0);
       assert.equal(mainFocuses, 0);
       assert.equal(panel.isVisibleOnAllWorkspaces(), true);
-      await panel.webContents.executeJavaScript("document.getElementById('entry').value = ''; document.getElementById('entry').focus()");
+      const click = async selector => {
+        const {x,y,hit} = await read(`(()=>{
+          const target=document.querySelector(${JSON.stringify(selector)});
+          const r=target.getBoundingClientRect(),x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);
+          return {x,y,hit:target.contains(document.elementFromPoint(x,y))};
+        })()`);
+        assert(hit,'Click target is covered: '+selector);
+        assert(clickPanel(panelWindowId,x,y));
+      };
+      const checkTab = async tab => {
+        const row=tab==='notes'?'[data-note=n1]':'[data-record=r1]';
+        await waitUntil(() => read(`state.tab==='${tab}' && document.querySelector('.tab[aria-selected=true]')?.dataset.tab==='${tab}' &&
+            document.querySelectorAll('.pane.active').length===1 &&
+            !!document.querySelector('.pane.active ${row}')?.getBoundingClientRect().height`),
+          'visible '+tab+' row after one AppKit click',3000);
+        assert(panel.isVisible() && panel.isFocused(),'Panel lost focus during interaction');
+        assert.equal(main.isVisible(),false);
+      };
+      for(let i=0;i<12;i+=1){
+        const tab=i%2?'clipboard':'notes';
+        await click('#'+tab+'Tab');
+        await checkTab(tab);
+        if(i===0 || i===11) assert.equal(frontmostPid(),host.pid);
+        if(i===4){
+          await read('loadData()');
+          await checkTab(tab);
+        }
+      }
+      await click('#quickSearchInput');
+      await waitUntil(() => read("document.activeElement.id==='quickSearchInput'"),'search field focus');
       for (const character of 'quick') panel.webContents.sendInputEvent({ type: 'char', keyCode: character });
-      await waitUntil(async () => await panel.webContents.executeJavaScript("document.getElementById('entry').value") === 'quick', 'panel keyboard input');
-      panel.hide();
+      await waitUntil(() => read("state.quickSearch==='quick'"),'panel keyboard input');
+      await click('#notesTab');
+      await checkTab('notes');
+      assert.equal(await read("document.getElementById('quickSearchInput').value"),'');
+      await click('#clipboardTab');
+      await checkTab('clipboard');
+      assert.equal(await read("document.getElementById('quickSearchInput').value"),'quick');
+      await read("(()=>{const input=document.getElementById('quickSearchInput');input.value='';input.dispatchEvent(new Event('input'))})()");
+      panel.webContents.sendInputEvent({type:'keyDown',keyCode:'Escape'});
+      panel.webContents.sendInputEvent({type:'keyUp',keyCode:'Escape'});
       await waitUntil(() => !panel.isVisible() && frontmostPid() === host.pid, 'return to external application after hide');
       assert.equal(main.isVisible(), false);
-      console.log(JSON.stringify({ nativeMac: true, arch: process.arch, fullscreen, before, after, panelWindowId, hostOnActiveSpace: true, panelOnScreen: true, mainHidden: true, input: 'quick', hiddenWithoutActivation: true }));
+      assert.equal(copies,0,'Tab switches must not copy anything');
+      assert.equal(mainShows+mainFocuses,0);
+      console.log(JSON.stringify({ nativeMac: true, arch: process.arch, fullscreen, before, after, panelWindowId, hostOnActiveSpace: true, panelOnScreen: true, appKitTabClicks:14, productionPanel:true, mainHidden: true, input: 'quick', hiddenWithoutActivation: true }));
     }
     fs.writeFileSync(`${statusPath}.command`, 'windowed');
     await waitUntil(() => readStatus(statusPath).fullscreen === false, 'fixture fullscreen cleanup', 15000);

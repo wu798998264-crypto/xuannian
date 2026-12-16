@@ -1,5 +1,5 @@
 function quickWindowPlatformOptions(platform = process.platform) {
-  return platform === 'darwin' ? { type: 'panel' } : {};
+  return platform === 'darwin' ? { type: 'panel', acceptFirstMouse: true } : {};
 }
 
 function configureQuickWindowPlatform(window, platform = process.platform) {
@@ -17,6 +17,7 @@ function showQuickWindowPlatform(window, platform = process.platform) {
   // A nonactivating macOS panel can receive keyboard focus while the user's
   // foreground application and Space remain active.
   window.focus();
+  if (platform === 'darwin') window.webContents.focus();
 }
 
 module.exports = {

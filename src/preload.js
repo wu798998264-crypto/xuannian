@@ -327,11 +327,16 @@ contextBridge.exposeInMainWorld('nativeAPI', {
     return (await load()).settings;
   },
   getOpenAtLogin: () => ipcRenderer.invoke('settings:getOpenAtLogin'),
+  getShortcutIssues: () => ipcRenderer.invoke('settings:shortcutIssues'),
   setOpenAtLogin: (enabled) => ipcRenderer.invoke('settings:setOpenAtLogin', enabled),
   async saveSettings(settings) {
+    if (process.platform === 'darwin') {
+      const result = await ipcRenderer.invoke('settings:save', settings);
+      invalidateCache();
+      return result;
+    }
     const data = await load();
-    data.settings = { ...data.settings, ...settings };
-    const result = await save(data);
+    const result = await save({ ...data, settings: { ...data.settings, ...settings } });
     if (!result.ok) return { ...result.data.settings, __error: result.reason };
     return result.data.settings;
   },

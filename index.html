@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <script>if(window.nativeAPI?.platform==='darwin') document.documentElement.classList.add('platform-mac');</script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>玄念9.3.6</title>
+  <title>玄念9.3.7</title>
   <link rel="icon" href="src/xuannian-logo-256.png" />
   <link rel="stylesheet" href="src/media-library.css" />
   <style>
@@ -1345,6 +1345,7 @@
           <small class="setting-hint">仅在鼠标悬停置顶便签图片或附件时生效：镜像、旋转、透明度滚轮。</small>
         </div>
 </div>
+      <p class="muted" id="shortcutIssues" role="status" hidden></p>
       <div class="controls settings-actions"><button class="black-btn" id="saveSettings">保存设置</button><button class="ghost-btn" id="resetAllHotkeys" type="button">恢复默认快捷键</button></div>
     </section>
 
@@ -1409,15 +1410,23 @@
 <script src="src/note-order.js"></script>
 <script src="src/note-drag.js"></script>
 <script src="src/quick-records.js"></script>
+<script src="src/mac-hotkeys.js"></script>
 <script>
 const fallbackApi = createBrowserFallbackAPI();
 const api = createUnifiedAPI(window.nativeAPI, fallbackApi);
 
+const macKeys = window.nativeAPI?.platform==='darwin' ? window.XuanNianMacHotkeys : null;
+const hotkeyFields = {
+  settingHotkey:'quickMenuHotkey', settingScreenshotHotkey:'screenshotHotkey',
+  settingStickyHotkey:'quickStickyHotkey', settingFileSearchHotkey:'fileSearchHotkey',
+  settingStickyMirrorHotkey:'stickyMirrorHotkey', settingStickyRotateHotkey:'stickyRotateHotkey',
+  settingStickyOpacityHotkey:'stickyOpacityHotkey',
+};
 const DEFAULT_HOTKEY_VALUES = {
-  settingHotkey: 'Ctrl+Alt+X',
-  settingScreenshotHotkey: 'Ctrl+Alt+D',
-  settingStickyHotkey: 'Ctrl+Alt+S',
-  settingFileSearchHotkey: 'Ctrl+Alt+A',
+  settingHotkey: macKeys?.defaults.quickMenuHotkey || 'Ctrl+Alt+X',
+  settingScreenshotHotkey: macKeys?.defaults.screenshotHotkey || 'Ctrl+Alt+D',
+  settingStickyHotkey: macKeys?.defaults.quickStickyHotkey || 'Ctrl+Alt+S',
+  settingFileSearchHotkey: macKeys?.defaults.fileSearchHotkey || 'Ctrl+Alt+A',
   settingStickyMirrorHotkey: 'X',
   settingStickyRotateHotkey: 'R',
   settingStickyOpacityHotkey: 'Shift+Wheel',
@@ -1844,7 +1853,7 @@ function createBrowserFallbackAPI(){
     async deleteInspiration(id){ const data=read(); data.inspirations=data.inspirations.filter(x=>x.id!==id); write(data); return data.inspirations; },
     async getSettings(){ return read().settings; },
     async saveSettings(settings){ const data=read(); data.settings={...data.settings,...settings}; write(data); return data.settings; },
-    async getUpdateState(){ return {status:'current',revision:0,currentVersion:'9.3.6',version:'',percent:0,message:'浏览器预览版不检查更新',portable:false,manualInstall:false,platform:'browser',supported:false,repositoryUrl:'https://github.com/wu798998264-crypto/xuannian'}; },
+    async getUpdateState(){ return {status:'current',revision:0,currentVersion:'9.3.7',version:'',percent:0,message:'浏览器预览版不检查更新',portable:false,manualInstall:false,platform:'browser',supported:false,repositoryUrl:'https://github.com/wu798998264-crypto/xuannian'}; },
     async checkForUpdates(){ return this.getUpdateState(); },
     async downloadUpdate(){ return this.getUpdateState(); },
     async installUpdate(){ return false; },
@@ -2335,7 +2344,7 @@ function showScreenshotHotkeyHelp(){
   const hotkey=hotkeyDisplay(state.settings.screenshotHotkey||'Ctrl+Alt+D');
   return showInfoModal({
     title:'截图快捷键说明',
-    message:`按 ${hotkey} 可直接进入玄念截图。默认快捷键为 Ctrl + Alt + D，可在此处自定义；如果组合键已被其他软件占用，保存时会提示更换。`,
+    message:`按 ${hotkey} 可直接进入玄念截图。默认快捷键为 ${hotkeyDisplay(DEFAULT_HOTKEY_VALUES.settingScreenshotHotkey)}。如果组合键已被其他软件占用，保存时会提示更换。`,
   });
 }
 
@@ -2343,7 +2352,7 @@ function showFileSearchHotkeyHelp(){
   const hotkey=hotkeyDisplay(state.settings.fileSearchHotkey||'Ctrl+Alt+A');
   return showInfoModal({
     title:'全盘查找快捷键说明',
-    message:`按 ${hotkey} 可从任意窗口唤出玄念并直接聚焦全盘查找。默认快捷键为 Ctrl + Alt + A，可在此处自定义；图片和视频缩略图会在搜索结果显示后异步加载，不阻塞文件查询。`,
+    message:`按 ${hotkey} 可从任意窗口唤出玄念并直接聚焦全盘查找。默认快捷键为 ${hotkeyDisplay(DEFAULT_HOTKEY_VALUES.settingFileSearchHotkey)}。图片和视频缩略图会在搜索结果显示后异步加载，不阻塞文件查询。`,
   });
 }
 
@@ -2798,7 +2807,13 @@ function bindEvents(){
   $('#showFileSearchHotkeyHelp')?.addEventListener('click', showFileSearchHotkeyHelp);
   $('#replayOnboarding')?.addEventListener('click', replayOnboarding);
   $('#showStickyGuide')?.addEventListener('click', showStickyGuide);
-  $('#saveSettings').addEventListener('click', saveSettings);
+  $('#saveSettings').addEventListener('click', async event=>{
+    const button=event.currentTarget;
+    button.disabled=true;
+    try{ await saveSettings(); }
+    catch{ await showInfoModal({title:'无法完成设置',message:'请检查存储目录权限和可用空间，再试一次。'}); }
+    finally{ button.disabled=false; }
+  });
   bindOpenAtLoginSetting();
   $('#resetAllHotkeys')?.addEventListener('click', resetAllHotkeyInputs);
   $('#settingHotkey').addEventListener('keydown', (e)=>captureHotkeyInput(e, $('#settingHotkey')));
@@ -8392,18 +8407,37 @@ async function bindOpenAtLoginSetting(){
   });
 }
 
+function setHotkeyField(input,value,editing=false){
+  input.value=macKeys ? macKeys.display(value) : value;
+  if(macKeys){
+    input.readOnly=true;
+    input.placeholder=macKeys.display(DEFAULT_HOTKEY_VALUES[input.id]);
+    input.dataset.edited=editing?'1':'';
+    input.title=input.value;
+  }
+}
+
+function renderHotkeys(force=false){
+  for(const [id,key] of Object.entries(hotkeyFields)){
+    const input=document.getElementById(id);
+    if(!force && input.dataset.edited) continue;
+    setHotkeyField(input,state.settings[key] || DEFAULT_HOTKEY_VALUES[id]);
+  }
+  if(macKeys && window.nativeAPI?.getShortcutIssues){
+    window.nativeAPI.getShortcutIssues().then(issues=>{
+      const warning=$('#shortcutIssues');
+      warning.textContent=Object.values(issues).join(' ');
+      warning.hidden=!warning.textContent;
+    }).catch(()=>{});
+  }
+}
+
 function renderSettings(){
   $('#settingStorage').value=state.settings.storagePath || '';
   $('#settingMediaDownloadPath').value=state.settings.mediaDownloadPath || state.media.downloadPath || '';
   $('#settingMediaFavoritePath').value=state.settings.mediaFavoritePath || state.media.favoritePath || '';
   $('#settingRetention').value=state.settings.retentionDays || 30;
-  $('#settingHotkey').value=state.settings.quickMenuHotkey || DEFAULT_HOTKEY_VALUES.settingHotkey;
-  $('#settingScreenshotHotkey').value=state.settings.screenshotHotkey || DEFAULT_HOTKEY_VALUES.settingScreenshotHotkey;
-  $('#settingStickyHotkey').value=state.settings.quickStickyHotkey || DEFAULT_HOTKEY_VALUES.settingStickyHotkey;
-  $('#settingFileSearchHotkey').value=state.settings.fileSearchHotkey || DEFAULT_HOTKEY_VALUES.settingFileSearchHotkey;
-  $('#settingStickyMirrorHotkey').value=state.settings.stickyMirrorHotkey || DEFAULT_HOTKEY_VALUES.settingStickyMirrorHotkey;
-  $('#settingStickyRotateHotkey').value=state.settings.stickyRotateHotkey || DEFAULT_HOTKEY_VALUES.settingStickyRotateHotkey;
-  $('#settingStickyOpacityHotkey').value=state.settings.stickyOpacityHotkey || DEFAULT_HOTKEY_VALUES.settingStickyOpacityHotkey;
+  renderHotkeys();
   $$('[data-shot-hide-window]').forEach(input=>{ input.checked=!!state.settings.hideWindowOnScreenshot; });
   if($('#settingTheme')){
     $('#settingTheme').value=state.settings.theme || 'light';
@@ -8415,7 +8449,7 @@ function renderSettings(){
 function resetAllHotkeyInputs(){
   Object.entries(DEFAULT_HOTKEY_VALUES).forEach(([targetId,value])=>{
     const input=document.getElementById(targetId);
-    if(input) input.value=value;
+    if(input) setHotkeyField(input,value,true);
   });
   toast('快捷键已恢复默认，保存设置后生效');
 }
@@ -8494,6 +8528,7 @@ async function revealUserDataFolder(){
 }
 
 function normalizeHotkey(value){
+  if(macKeys) return macKeys.normalize(value);
   const raw=String(value || '').trim();
   if(!raw) return '';
   const parts=raw.split('+').map(x=>x.trim()).filter(Boolean);
@@ -8517,6 +8552,7 @@ function normalizeHotkey(value){
 }
 
 function hotkeyEventName(event){
+  if(macKeys) return macKeys.eventName(event);
   const key=event.code==='Space' || event.key===' ' || event.key==='Spacebar' ? 'Space' : (event.key.length===1 ? event.key.toUpperCase() : event.key);
   return [
     event.ctrlKey ? 'Ctrl' : '',
@@ -8528,8 +8564,14 @@ function hotkeyEventName(event){
 }
 
 function captureHotkeyInput(event,input){
+  if(macKeys && event.key==='Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) return;
   event.preventDefault();
   event.stopPropagation();
+  if(macKeys){
+    const value=macKeys.eventName(event);
+    if(value) setHotkeyField(input,value,true);
+    return;
+  }
   if(event.isComposing || ['Control','Alt','Shift','Meta'].includes(event.key)) return;
   if(['Process','Dead','Unidentified'].includes(event.key)) return;
   const hotkey=normalizeHotkey(hotkeyEventName(event));
@@ -8538,13 +8580,7 @@ function captureHotkeyInput(event,input){
 }
 
 function captureLocalHotkeyInput(event,input){
-  event.preventDefault();
-  event.stopPropagation();
-  if(event.isComposing || ['Control','Alt','Shift','Meta'].includes(event.key)) return;
-  if(['Process','Dead','Unidentified'].includes(event.key)) return;
-  const hotkey=normalizeHotkey(hotkeyEventName(event));
-  if(!hotkey) return;
-  input.value=hotkey;
+  captureHotkeyInput(event,input);
 }
 
 function wheelHotkeyEventName(event){
@@ -8563,7 +8599,7 @@ function bindWheelHotkeyInput(input){
   input.addEventListener('wheel', event=>{
     event.preventDefault();
     event.stopPropagation();
-    input.value=normalizeHotkey(wheelHotkeyEventName(event));
+    setHotkeyField(input,normalizeHotkey(wheelHotkeyEventName(event)),true);
   }, {passive:false});
 }
 
@@ -8580,6 +8616,7 @@ function mouseHotkeyEventName(event){
 }
 
 function bindMouseHotkeyInput(input){
+  if(macKeys) return;
   if(!input || input.dataset.mouseHotkeyBound) return;
   input.dataset.mouseHotkeyBound='1';
   input.addEventListener('mousedown', event=>{
@@ -8610,7 +8647,7 @@ function matchesConfiguredHotkey(event, hotkey){
 }
 
 function hotkeyDisplay(hotkey){
-  return normalizeHotkey(hotkey).replace(/\+/g,' + ');
+  return (macKeys ? macKeys.display(hotkey) : normalizeHotkey(hotkey)).replace(/\+/g,' + ');
 }
 
 function isTextInputEvent(event){
@@ -8619,6 +8656,7 @@ function isTextInputEvent(event){
 }
 
 function getHotkeyConflictMessage(hotkey, options={}){
+  if(macKeys) return macKeys.error(hotkey);
   const normalized=normalizeHotkey(hotkey);
   if(!normalized) return '快捷键不能为空';
   if(options.allowBareEnter && normalized==='Enter') return '';
@@ -8646,8 +8684,9 @@ function getStickyLocalHotkeyConflict(entries){
     const normalized=normalizeHotkey(entry.value);
     if(!normalized) return `${label}快捷键不能为空`;
     if(entry.type==='wheel' && normalized.split('+').pop()!=='Wheel') return `${label}快捷键需要使用鼠标滚轮`;
-    if(reserved.has(normalized)) return `${label}快捷键 ${normalized} 与常见系统或浏览器快捷键冲突`;
-    if(['F1','F5','F11','F12','Escape','Tab'].includes(normalized.split('+').pop())) return `${label}快捷键 ${normalized} 可能被系统或浏览器占用`;
+    if(macKeys && macKeys.error(normalized,true)) return label+'快捷键'+macKeys.error(normalized,true);
+    if(!macKeys && reserved.has(normalized)) return `${label}快捷键 ${normalized} 与常见系统或浏览器快捷键冲突`;
+    if(!macKeys && ['F1','F5','F11','F12','Escape','Tab'].includes(normalized.split('+').pop())) return `${label}快捷键 ${normalized} 可能被系统或浏览器占用`;
     if(seen.has(normalized)) return `${label}快捷键不能和${seen.get(normalized)}快捷键相同`;
     seen.set(normalized,label);
   }
@@ -8688,35 +8727,23 @@ async function saveSettings(){
   const stickyMirrorHotkey=normalizeHotkey($('#settingStickyMirrorHotkey').value) || DEFAULT_HOTKEY_VALUES.settingStickyMirrorHotkey;
   const stickyRotateHotkey=normalizeHotkey($('#settingStickyRotateHotkey').value) || DEFAULT_HOTKEY_VALUES.settingStickyRotateHotkey;
   const stickyOpacityHotkey=normalizeHotkey($('#settingStickyOpacityHotkey').value) || DEFAULT_HOTKEY_VALUES.settingStickyOpacityHotkey;
-  const conflict=getHotkeyConflictMessage(hotkey);
-  if(conflict){
-    await showInfoModal({title:'快捷键冲突', message:conflict});
-    return;
+  for(const [key,value] of Object.entries({quickMenuHotkey:hotkey,screenshotHotkey,quickStickyHotkey,fileSearchHotkey})){
+    if(macKeys && value===normalizeHotkey(state.settings[key])) continue;
+    const conflict=getHotkeyConflictMessage(value);
+    if(conflict){
+      await showInfoModal({title:'快捷键冲突',message:(macKeys ? macKeys.labels[key]+'快捷键，' : '')+conflict});
+      return;
+    }
   }
-  const shotConflict=getHotkeyConflictMessage(screenshotHotkey);
-  if(shotConflict){
-    await showInfoModal({title:'快捷键冲突', message:shotConflict});
-    return;
-  }
-  const stickyConflict=getHotkeyConflictMessage(quickStickyHotkey);
-  if(stickyConflict){
-    await showInfoModal({title:'快捷键冲突', message:stickyConflict});
-    return;
-  }
-  const fileSearchConflict=getHotkeyConflictMessage(fileSearchHotkey);
-  if(fileSearchConflict){
-    await showInfoModal({title:'快捷键冲突', message:fileSearchConflict});
-    return;
-  }
-  if(hotkey && screenshotHotkey && hotkey===screenshotHotkey){
+  if(!macKeys && hotkey && screenshotHotkey && hotkey===screenshotHotkey){
     await showInfoModal({title:'快捷键冲突', message:'截图快捷键不能和快捷窗口快捷键相同'});
     return;
   }
-  if(quickStickyHotkey && [hotkey,screenshotHotkey].includes(quickStickyHotkey)){
+  if(!macKeys && quickStickyHotkey && [hotkey,screenshotHotkey].includes(quickStickyHotkey)){
     await showInfoModal({title:'快捷键冲突', message:'快捷新建便签快捷键不能和快捷窗口或截图快捷键相同'});
     return;
   }
-  if(fileSearchHotkey && [hotkey,screenshotHotkey,quickStickyHotkey].includes(fileSearchHotkey)){
+  if(!macKeys && fileSearchHotkey && [hotkey,screenshotHotkey,quickStickyHotkey].includes(fileSearchHotkey)){
     await showInfoModal({title:'快捷键冲突', message:'全盘查找快捷键不能和快捷窗口、截图或快捷新建便签快捷键相同'});
     return;
   }
@@ -8770,18 +8797,12 @@ async function saveSettings(){
     hideWindowOnScreenshot:!!state.settings.hideWindowOnScreenshot,
   });
   if(state.settings.__error){
-    await showInfoModal({title:'快捷键冲突', message:state.settings.__error});
+    await showInfoModal({title:'设置未保存', message:state.settings.__error});
     delete state.settings.__error;
     return;
   }
   $('#settingRetention').value=state.settings.retentionDays;
-  $('#settingHotkey').value=state.settings.quickMenuHotkey;
-  $('#settingScreenshotHotkey').value=state.settings.screenshotHotkey;
-  $('#settingStickyHotkey').value=state.settings.quickStickyHotkey;
-  $('#settingFileSearchHotkey').value=state.settings.fileSearchHotkey;
-  $('#settingStickyMirrorHotkey').value=state.settings.stickyMirrorHotkey || DEFAULT_HOTKEY_VALUES.settingStickyMirrorHotkey;
-  $('#settingStickyRotateHotkey').value=state.settings.stickyRotateHotkey || DEFAULT_HOTKEY_VALUES.settingStickyRotateHotkey;
-  $('#settingStickyOpacityHotkey').value=state.settings.stickyOpacityHotkey || DEFAULT_HOTKEY_VALUES.settingStickyOpacityHotkey;
+  renderHotkeys(true);
   const mediaConfig=await api.getMediaConfig();
   state.media.downloadPath=mediaConfig?.downloadPath||state.media.downloadPath;
   state.media.favoritePath=mediaConfig?.favoritePath||state.media.favoritePath;
@@ -8856,7 +8877,7 @@ function showUpdateDialog(){
   showModal(`
     <div data-update-dialog>
       <div class="modal-header"><h3>软件更新</h3><button class="modal-close" id="closeModal">×</button></div>
-      <div class="update-version-line"><b>玄念 ${escapeHtml(update.currentVersion || '9.3.6')}</b><span>${hasNewerUpdateVersion(update)?`最新版本 ${escapeHtml(update.version)}`:'稳定更新通道'}</span></div>
+      <div class="update-version-line"><b>玄念 ${escapeHtml(update.currentVersion || '9.3.7')}</b><span>${hasNewerUpdateVersion(update)?`最新版本 ${escapeHtml(update.version)}`:'稳定更新通道'}</span></div>
       <div class="modal-message">${escapeHtml(updateStatusText())}</div>
       <p class="update-network-tip">启动后自动检查更新。下载中断后可以续传，安装前会再次校验文件。</p>
       ${busy||downloaded?`<div class="update-progress"><span style="width:${downloaded?100:progress}%"></span></div>`:''}

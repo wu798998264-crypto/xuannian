@@ -206,8 +206,10 @@
   <input type="file" id="fileInput" hidden multiple />
   <script src="src/wheel-scroll.js"></script>
   <script src="src/attachment-paths.js"></script>
+  <script src="src/mac-hotkeys.js"></script>
   <script>
     const api=window.nativeAPI;
+    const macKeys=api?.platform==='darwin' ? window.XuanNianMacHotkeys : null;
     const params=new URLSearchParams(location.search);
     const FREE_GRID_DEFAULT_COLUMNS=3;
     const FREE_GRID_ITEM_SIZE=112;
@@ -464,6 +466,7 @@
       toast.timer=setTimeout(()=>el.classList.remove('show'),1200);
     }
     function normalizeShortcut(value){
+      if(macKeys) return macKeys.normalize(value);
       const parts=String(value||'').trim().split('+').map(item=>item.trim()).filter(Boolean);
       if(!parts.length) return '';
       const mods=[];
@@ -481,6 +484,7 @@
       return [...new Set(['Ctrl','Meta','Alt','Shift'].filter(item=>mods.includes(item))), key].filter(Boolean).join('+');
     }
     function hotkeyEventName(event){
+      if(macKeys) return macKeys.eventName(event);
       const key=event.code==='Space' || event.key===' ' || event.key==='Spacebar' ? 'Space' : (event.key.length===1 ? event.key.toUpperCase() : event.key);
       return [
         event.ctrlKey ? 'Ctrl' : '',
@@ -1051,9 +1055,10 @@
       const key='xuannian.sticky-tools-guide.v1';
       if(state.edit || localStorage.getItem(key)==='seen') return;
       localStorage.setItem(key,'seen');
-      const mirror=normalizeShortcut(state.settings.stickyMirrorHotkey||'X').replace(/\+/g,' + ');
-      const rotate=normalizeShortcut(state.settings.stickyRotateHotkey||'R').replace(/\+/g,' + ');
-      const opacity=normalizeShortcut(state.settings.stickyOpacityHotkey||'Shift+Wheel').replace(/\+/g,' + ');
+      const shortcutLabel=macKeys ? macKeys.display : normalizeShortcut;
+      const mirror=shortcutLabel(state.settings.stickyMirrorHotkey||'X').replace(/\+/g,' + ');
+      const rotate=shortcutLabel(state.settings.stickyRotateHotkey||'R').replace(/\+/g,' + ');
+      const opacity=shortcutLabel(state.settings.stickyOpacityHotkey||'Shift+Wheel').replace(/\+/g,' + ');
       const text=$('#toolsGuide p');
       if(text) text.textContent=`鼠标靠近便签时可编辑、取消置顶、镜像、旋转和调整透明度。鼠标停在图片或附件上时，按 ${mirror} 镜像，按 ${rotate} 旋转，按 ${opacity} 调节透明度。`;
       setTimeout(()=>$('#toolsGuide')?.classList.add('show'),120);

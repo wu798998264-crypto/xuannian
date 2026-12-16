@@ -94,6 +94,32 @@ async function verifyPlatform(platform) {
     await window.webContents.executeJavaScript("document.getElementById('windowPinBtn').click()");
     const pinned = await window.webContents.executeJavaScript("new Promise(resolve => setTimeout(() => resolve(window.nativeAPI.getPinProbe() && document.getElementById('windowPinBtn').classList.contains('active')), 50))");
     assert.equal(pinned, true, `${platform}: pin action remains connected`);
+    if(platform==='darwin'){
+      const result=await window.webContents.executeJavaScript(`(async()=>{
+        await switchView('settings',{skipCoach:true});
+        Object.assign(state.settings,macKeys.defaults);
+        renderHotkeys(true);
+        const field=document.getElementById('settingHotkey');
+        const pressed=(key,code,mods)=>{
+          field.dispatchEvent(new KeyboardEvent('keydown',{key,code,...mods,cancelable:true,bubbles:true}));
+          renderSettings();
+          return field.value;
+        };
+        const before=field.value;
+        const command=pressed('˚','KeyK',{altKey:true,metaKey:true});
+        const control=pressed('Dead','KeyE',{altKey:true,ctrlKey:true});
+        const composed=pressed('Process','KeyR',{isComposing:true,metaKey:true});
+        await saveSettings();
+        const saved=(await api.getSettings()).quickMenuHotkey;
+        resetAllHotkeyInputs();
+        return {before,command,control,composed,saved,reset:field.value,
+          shot:document.getElementById('settingScreenshotHotkey').value};
+      })()`);
+      assert.deepEqual(result,{before:'Command+Option+X',command:'Command+Option+K',
+        control:'Control+Option+E',composed:'Control+Option+E',saved:'Ctrl+Alt+E',
+        reset:'Command+Option+X',shot:'Control+Option+D'});
+      console.log('Mac shortcut input, render refresh, save and reset passed (renderer).');
+    }
   } finally {
     if (!window.isDestroyed()) window.destroy();
   }

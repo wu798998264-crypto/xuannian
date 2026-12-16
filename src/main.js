@@ -1,6 +1,8 @@
 const { app, BrowserWindow, ipcMain, dialog, globalShortcut, clipboard, desktopCapturer, screen, Menu, nativeImage, shell } = require('electron');
 const { Notification, WebContentsView, nativeTheme } = require('electron');
 const { createApplicationWindow } = require('./application-window');
+const macHotkeys = require('./mac-hotkeys');
+const { createMacShortcutRegistry } = require('./mac-shortcut-registry');
 const { applyNoteOrder } = require('./note-order');
 const { attachEditableContextMenu } = require('./editable-context-menu');
 const { buildMusicPageSnapshotScript, isMusicSearchDocument } = require('./music-page');
@@ -1912,7 +1914,26 @@ function startNativeHotkeyHook(settings = {}) {
   return true;
 }
 
+const macShortcuts = process.platform === 'darwin' ? createMacShortcutRegistry(globalShortcut, {
+  quickMenuHotkey: () => showQuickWindow(),
+  screenshotHotkey: () => triggerScreenshotHotkey().catch(() => {}),
+  quickStickyHotkey: triggerQuickStickyHotkey,
+  fileSearchHotkey: showFileSearchWindow,
+}) : null;
+
+function commitMacShortcuts(transaction, settings) {
+  transaction.commit();
+  quickHotkey = settings.quickMenuHotkey;
+  screenshotHotkey = settings.screenshotHotkey;
+  quickStickyHotkey = settings.quickStickyHotkey;
+  fileSearchHotkey = settings.fileSearchHotkey;
+}
+
 function registerAppHotkeys(settings = {}) {
+  if (macShortcuts) {
+    commitMacShortcuts(macShortcuts.stage(settings), settings);
+    return;
+  }
   globalShortcut.unregisterAll();
   stopKeyboardHotkeyHook();
   stopMouseHotkeyHook();
@@ -6544,6 +6565,7 @@ function defaultData() {
       screenshotHotkey: 'Ctrl+Alt+D',
       quickStickyHotkey: 'Ctrl+Alt+S',
       fileSearchHotkey: 'Ctrl+Alt+A',
+      ...(process.platform === 'darwin' ? macHotkeys.defaults : {}),
       stickyMirrorHotkey: 'X',
       stickyRotateHotkey: 'R',
       stickyOpacityHotkey: 'Shift+Wheel',
@@ -6691,12 +6713,14 @@ function loadData(options = {}) {
   if (!options.localizeAssets && dataCache) return options.clone === false ? dataCache : cloneDataSnapshot(dataCache);
   const base = readDataJson(userDataFile(), defaultData());
   const data = readDataJson(storageFileForData(base), base);
-  const rawSettings = sanitizeSettings(data.settings);
+  const rawSettings = process.platform === 'darwin'
+    ? macHotkeys.migrate(sanitizeSettings(data.settings))
+    : sanitizeSettings(data.settings);
   const settings = { ...defaultData().settings, ...rawSettings };
-  if (!rawSettings.quickMenuHotkey || rawSettings.quickMenuHotkey === 'Shift+X') {
+  if (process.platform !== 'darwin' && (!rawSettings.quickMenuHotkey || rawSettings.quickMenuHotkey === 'Shift+X')) {
     settings.quickMenuHotkey = 'Ctrl+Alt+X';
   }
-  if (!rawSettings.quickStickyHotkey || rawSettings.quickStickyHotkey === 'Ctrl+Alt+B') {
+  if (process.platform !== 'darwin' && (!rawSettings.quickStickyHotkey || rawSettings.quickStickyHotkey === 'Ctrl+Alt+B')) {
     settings.quickStickyHotkey = 'Ctrl+Alt+S';
   }
   if (!rawSettings.fileSearchHotkey) {
@@ -9120,9 +9144,42 @@ ipcMain.handle('records:save', async (_event, records = []) => {
   return saved.records;
 });
 
+// Other windows can have an older snapshot. A settings edit must read the
+// current library and a note edit must never restore an obsolete shortcut.
+let macSettingsQueue = Promise.resolve();
+ipcMain.handle('settings:shortcutIssues', () => macShortcuts?.issues() || {});
+ipcMain.handle('settings:save', (event, patch) => {
+  if (!macShortcuts || event.sender !== mainWindow?.webContents) throw Error('请在主窗口保存设置。');
+  const save = macSettingsQueue.then(async () => {
+    const current = loadData({ clone: false });
+    const settings = { ...current.settings, ...sanitizeSettings(patch), macHotkeysVersion: 1 };
+    for (const key of Object.keys(macHotkeys.labels)) settings[key] = macHotkeys.normalize(settings[key]);
+    const transaction = macShortcuts.stage(settings, current.settings);
+    if (!transaction.ok) return { ...current.settings, __error: transaction.reason };
+    let saved;
+    try {
+      saved = await saveDataDurable({ ...current, settings }, { clone: false, preserveRecords: true });
+    } catch (error) {
+      transaction.rollback();
+      // Preserve any clipboard or note edits made while the write was pending.
+      const restored = { ...loadData({ clone: false }), settings: current.settings };
+      dataCache = restored;
+      lastPreparedDataWrite = { targets: dataPersistenceTargets(restored), serialized: JSON.stringify(restored) };
+      runtimeLog('settings write failed: ' + error.message);
+      return { ...current.settings, __error: '设置写入失败，原快捷键仍然有效。请检查存储目录权限和可用空间。' };
+    }
+    commitMacShortcuts(transaction, saved.settings);
+    broadcastDataRefresh(loadData({ clone: false }), { notifySticky: false });
+    notifySettingsChanged(saved.settings);
+    return saved.settings;
+  });
+  macSettingsQueue = save.catch(() => {});
+  return save;
+});
+
 ipcMain.handle('data:save', async (_event, data) => {
   const current = loadData({ clone: false });
-  const incomingSettings = { ...current.settings, ...sanitizeSettings(data.settings) };
+  const incomingSettings = macShortcuts ? current.settings : { ...current.settings, ...sanitizeSettings(data.settings) };
   const settingsChanged = JSON.stringify(incomingSettings) !== JSON.stringify(current.settings || {});
   const stickyRefreshNeeded =
     JSON.stringify(data.noteProjects || []) !== JSON.stringify(current.noteProjects || []) ||
