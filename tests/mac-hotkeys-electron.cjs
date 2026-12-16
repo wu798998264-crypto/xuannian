@@ -27,6 +27,7 @@ async function launch() {
     console.log('Native Mac shortcut probe runs on macOS CI or with --native.');
     return;
   }
+  if (!process.env.XUANNIAN_TEST_BUNDLE) require('../scripts/build-mac-shortcut-check.cjs')();
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'xn-mac-keys-'));
   const env = { ...process.env, XN_MAC_SHORTCUT_DIR: profile };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -90,6 +91,13 @@ async function probe() {
   app.whenReady().then(() => session.defaultSession.webRequest.onBeforeRequest(
     { urls:['http://*/*','https://*/*'] },(_,done)=>done({cancel:true})));
   if (phase === 'save') {
+    const addon = root.endsWith('.asar') ? path.join(path.dirname(root),'native','xuannian-shortcut-check.node')
+      : path.join(root,'build','mac-native','xuannian-shortcut-check.node');
+    const native = require(addon);
+    await app.whenReady();
+    assert.equal(native.available('Control+Alt+D'),false,'Exclusive shortcut must be detected');
+    assert.equal(native.available('Command+Alt+Shift+P'),false,'Second exclusive shortcut must be detected');
+    assert.equal(native.available('Command+Alt+K'),true,'Free shortcut must be available');
     fs.writeFileSync(fixture, JSON.stringify({
       settings:{ quickMenuHotkey:'Ctrl+Alt+X', screenshotHotkey:'Ctrl+Alt+D',
         fileSearchHotkey:'Ctrl+Alt+A', quickStickyHotkey:'Ctrl+Alt+S' },

@@ -2,7 +2,7 @@ const shortcuts = require('./mac-hotkeys');
 
 // Stage only new accelerators. Keep the previous callbacks live until the
 // settings write succeeds, including when two actions swap their shortcuts.
-function createMacShortcutRegistry(globalShortcut, actions) {
+function createMacShortcutRegistry(globalShortcut, actions, available = () => true) {
   let routes = new Map();
   let problems = {};
   function stage(settings, previous = null) {
@@ -27,7 +27,7 @@ function createMacShortcutRegistry(globalShortcut, actions) {
       if (!error && !routes.has(accelerator)) {
         let ok = false;
         try {
-          ok = globalShortcut.register(accelerator, () => {
+          ok = available(accelerator) && globalShortcut.register(accelerator, () => {
             const action = routes.get(accelerator);
             if (action) actions[action]();
           });

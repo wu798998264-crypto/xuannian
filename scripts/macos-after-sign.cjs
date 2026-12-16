@@ -48,6 +48,10 @@ async function verify(app, version, arch) {
   const asar = require('@electron/asar');
   const pkg = JSON.parse(asar.extractFile(path.join(resources, 'app.asar'), 'package.json'));
   if (pkg.version !== version) throw Error('Packaged application version does not match.');
+  const checker = path.join(resources,'native','xuannian-shortcut-check.node');
+  run('lipo',[checker,'-verify_arch',arch==='arm64'?'arm64':'x86_64']);
+  run('codesign',['--verify','--strict',checker]);
+  if (typeof require(checker).available !== 'function') throw Error('Mac shortcut check is missing.');
   const java = path.join(root, 'runtime', 'runtime', 'bin', 'java');
   const response = run(java, ['-Djava.awt.headless=true', '-cp', `${path.join(root, 'classes')}:${path.join(root, 'runtime', 'app', '*')}`, 'YunxBridge'], { input: '{"action":"version"}\n' });
   const bridge = JSON.parse(response.trim());

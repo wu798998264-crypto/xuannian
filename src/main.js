@@ -1914,12 +1914,25 @@ function startNativeHotkeyHook(settings = {}) {
   return true;
 }
 
+function macShortcutAvailability() {
+  const bundle = path.dirname(__dirname);
+  const checker = path.basename(bundle) === 'app.asar'
+    ? path.join(path.dirname(bundle), 'native', 'xuannian-shortcut-check.node')
+    : path.join(bundle, 'build', 'mac-native', 'xuannian-shortcut-check.node');
+  try {
+    return require(checker).available;
+  } catch (error) {
+    runtimeLog('native shortcut check unavailable: ' + error.message);
+    return undefined; // The Electron registry still works in unbuilt source trees.
+  }
+}
+
 const macShortcuts = process.platform === 'darwin' ? createMacShortcutRegistry(globalShortcut, {
   quickMenuHotkey: () => showQuickWindow(),
   screenshotHotkey: () => triggerScreenshotHotkey().catch(() => {}),
   quickStickyHotkey: triggerQuickStickyHotkey,
   fileSearchHotkey: showFileSearchWindow,
-}) : null;
+}, macShortcutAvailability()) : null;
 
 function commitMacShortcuts(transaction, settings) {
   transaction.commit();
