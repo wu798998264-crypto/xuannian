@@ -292,7 +292,7 @@ async function run() {
   assert(mainSource.includes('Number(state.visibilityRetryCount || 0) < 2'), 'music search must retry result extraction twice after the staged visibility wakeups');
   assert(indexSource.includes("addEventListener('dblclick',event=>") && indexSource.includes('.media-music-result[data-music-index]'), 'music search rows must support double-click preview playback');
   assert(mainSource.includes('MEDIA_PREVIEW_MAX_AGE_MS') && mainSource.includes('mediaPreviewCachePath') && mainSource.includes('setMediaPortalPresentationMode'), 'captured previews must use a one-day managed cache and render inside the media stage');
-  assert(indexSource.includes("state.fileSearch.clickTimer=setTimeout(()=>performFileSearchAction('copy',index),220)"), 'single-clicking a full-disk result must copy the local file');
+  assert(indexSource.includes("state.fileSearch.clickTimer=setTimeout(()=>performFileSearchAction('copy',index,clickedPath),220)"), 'single-click copy must stay bound to the original file while rows refresh');
   assert(indexSource.includes("api.showFileContextMenu(item.path)"), 'full-disk results must expose the local file context menu');
   assert(indexSource.includes('data-file-index="${index}" draggable="true"'), 'full-disk result rows must be draggable');
   assert(indexSource.includes("handleMediaFileDragStart(event,'downloads')") && indexSource.includes("handleMediaFileDragStart(event,'favorites')"), 'downloaded and favorite media rows must both start native file drags');

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <script>if(window.nativeAPI?.platform==='darwin') document.documentElement.classList.add('platform-mac');</script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>玄念9.3.7</title>
+  <title>玄念9.3.8</title>
   <link rel="icon" href="src/xuannian-logo-256.png" />
   <link rel="stylesheet" href="src/media-library.css" />
   <style>
@@ -229,7 +229,7 @@
     .file-sort-arrow{font-size:9px;opacity:.75}
     .file-result-list{position:relative;flex:1;min-height:0;overflow:auto;outline:none;scrollbar-gutter:stable}
     .file-result-list:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
-    .file-row{height:58px;padding:0 12px;border-bottom:1px solid var(--line);cursor:default;color:var(--text)}
+    .file-row{contain:layout style paint;height:58px;padding:0 12px;border-bottom:1px solid var(--line);cursor:default;color:var(--text)}
     .file-row[draggable="true"]{cursor:grab}
     .file-row.dragging{opacity:.5}
     .file-row:hover{background:var(--panel-soft)}
@@ -1471,6 +1471,9 @@ const state = {
     requestId:0,
     statusId:0,
     debounceTimer:null,
+    pendingKey:'',
+    lastInputAt:-Infinity,
+    virtualEnd:-1,
     statusPollTimer:null,
     clickTimer:null,
   },
@@ -1576,7 +1579,7 @@ const NOTE_ROW_HEIGHT = 146;
 const NOTE_WINDOW_SIZE = 64;
 const NOTE_WINDOW_OVERSCAN = 8;
 const FILE_RESULT_ROW_HEIGHT = 58;
-const FILE_RESULT_WINDOW_SIZE = 48;
+const FILE_RESULT_WINDOW_SIZE = 32;
 const FILE_RESULT_OVERSCAN = 8;
 const FILE_SEARCH_TYPE_EXTENSIONS = Object.freeze({
   image:new Set(['jpg','jpeg','jpe','png','gif','bmp','webp','tif','tiff','ico','svg','heic','heif','avif','dng','raw','cr2','nef','arw']),
@@ -1853,7 +1856,7 @@ function createBrowserFallbackAPI(){
     async deleteInspiration(id){ const data=read(); data.inspirations=data.inspirations.filter(x=>x.id!==id); write(data); return data.inspirations; },
     async getSettings(){ return read().settings; },
     async saveSettings(settings){ const data=read(); data.settings={...data.settings,...settings}; write(data); return data.settings; },
-    async getUpdateState(){ return {status:'current',revision:0,currentVersion:'9.3.7',version:'',percent:0,message:'浏览器预览版不检查更新',portable:false,manualInstall:false,platform:'browser',supported:false,repositoryUrl:'https://github.com/wu798998264-crypto/xuannian'}; },
+    async getUpdateState(){ return {status:'current',revision:0,currentVersion:'9.3.8',version:'',percent:0,message:'浏览器预览版不检查更新',portable:false,manualInstall:false,platform:'browser',supported:false,repositoryUrl:'https://github.com/wu798998264-crypto/xuannian'}; },
     async checkForUpdates(){ return this.getUpdateState(); },
     async downloadUpdate(){ return this.getUpdateState(); },
     async installUpdate(){ return false; },
@@ -2401,8 +2404,10 @@ function bindEvents(){
     state.noteVirtualStart=-1;
     scheduleRenderFrame('note-search', renderNotes);
   });
-  $('#fileSearchInput')?.addEventListener('input',event=>{ if(!event.isComposing) scheduleFileSearch(); });
-  $('#fileSearchInput')?.addEventListener('compositionend',()=>scheduleFileSearch());
+  $('#fileSearchInput')?.addEventListener('input',event=>{
+    if(!event.isComposing) scheduleFileSearch({immediate:event.inputType==='insertFromPaste'||event.inputType==='insertFromDrop'});
+  });
+  $('#fileSearchInput')?.addEventListener('compositionend',()=>scheduleFileSearch({immediate:true}));
   $('#fileSearchInput')?.addEventListener('keydown',event=>{
     if(event.isComposing) return;
     if(event.key==='Enter'){
@@ -2443,12 +2448,13 @@ function bindEvents(){
     const folder=state.media.downloadPath;
     if(!folder||!await api.openPath(folder)) toast('下载目录暂时无法打开');
   });
-  $('#mediaVideoInput')?.addEventListener('input',()=>{
+  $('#mediaVideoInput')?.addEventListener('input',event=>{
     syncMediaLaunchClearButtons();
-    updateMediaVideoProvider({autoParse:true});
+    if(!event.isComposing) updateMediaVideoProvider({autoParse:true,immediate:event.inputType==='insertFromPaste'||event.inputType==='insertFromDrop'});
   });
+  $('#mediaVideoInput')?.addEventListener('compositionend',()=>updateMediaVideoProvider({autoParse:true}));
   $('#mediaVideoInput')?.addEventListener('keydown',event=>{
-    if(event.key==='Enter'){
+    if(event.key==='Enter'&&!event.isComposing){
       event.preventDefault();
       parseMediaVideo(false,{force:true});
     }
@@ -2681,8 +2687,13 @@ function bindEvents(){
   $('#fileResultList')?.addEventListener('scroll',()=>{
     hideFileThumbnailPreview();
     scheduleRenderFrame('file-search-scroll',()=>{
-      const start=Math.max(0,Math.floor($('#fileResultList').scrollTop/FILE_RESULT_ROW_HEIGHT)-FILE_RESULT_OVERSCAN);
-      if(start!==state.fileSearch.virtualStart) renderFileSearchResults();
+      const search=state.fileSearch;
+      if(state.view!=='search'||!search.results.length||!['ready','searching'].includes(search.engineStatus)) return;
+      const range=fileThumbnailWindowRange($('#fileResultList'),search.results.length);
+      // Keep the current row nodes (including their thumbnails) while the
+      // viewport stays within the overscan margin, even on high-DPI wheels.
+      if((range.start<search.virtualStart+2&&search.virtualStart>0)||
+        (range.end>search.virtualEnd&&search.virtualEnd<search.results.length)) renderFileSearchResults();
       else scheduleVisibleFileThumbnails();
     });
   });
@@ -2710,7 +2721,8 @@ function bindEvents(){
     selectFileSearchResult(index);
     clearTimeout(state.fileSearch.clickTimer);
     if(event.detail>1) return;
-    state.fileSearch.clickTimer=setTimeout(()=>performFileSearchAction('copy',index),220);
+    const clickedPath=state.fileSearch.results[index]?.path;
+    state.fileSearch.clickTimer=setTimeout(()=>performFileSearchAction('copy',index,clickedPath),220);
   });
   $('#fileResultList')?.addEventListener('dblclick',event=>{
     if(event.target.closest('[data-file-action]')) return;
@@ -3139,6 +3151,7 @@ function bindTopTextareaResize(handle, textarea, boundsElement, options={}){
 }
 
 function fileSearchResultType(item){
+  if(item?.kind==='folder') return '';
   if(['document','image','video','audio'].includes(item?.fileType)) return item.fileType;
   if(['image','video','audio'].includes(item?.mediaKind)) return item.mediaKind;
   const value=String(item?.path||item?.name||'');
@@ -3402,7 +3415,7 @@ function scheduleVisibleFileThumbnails(){
   setTimeout(()=>{
     if(token!==fileThumbnailScheduleToken||generation!==fileThumbnailGeneration) return;
     queueVisibleFileThumbnails();
-  },0);
+  },state.fileSearch.engineStatus==='searching'?85:0);
 }
 
 function fileActionIcon(action){
@@ -3452,7 +3465,7 @@ function updateFileSearchControls(){
   if(shortcut) shortcut.textContent=hotkeyDisplay(state.settings.fileSearchHotkey||'Ctrl+Alt+A');
 }
 
-function renderFileSearch(){
+function renderFileSearch({keepRows=false}={}){
   updateFileSearchControls();
   const searchState=state.fileSearch;
   const list=$('#fileResultList');
@@ -3477,10 +3490,12 @@ function renderFileSearch(){
     return;
   }
   head.hidden=false;
-  if(status==='searching') summary.textContent='正在搜索…';
+  if(status==='searching') summary.textContent=searchState.results.length?'正在核对最新结果…':'正在搜索…';
   else if(searchState.results.length) summary.textContent=`${searchState.results.length}${searchState.truncated?'+':''} 条 · ${Math.max(0,Math.round(searchState.elapsedMs||0))} ms`;
   else summary.textContent=searchState.query?'没有找到结果':'等待搜索';
-  renderFileSearchResults();
+  // The same in-memory rows may follow an index status or an error screen.
+  // Keep DOM nodes only when those rows are still mounted.
+  if(!keepRows||(searchState.results.length&&!list.querySelector('.file-row'))) renderFileSearchResults();
 }
 
 function renderFileSearchResults(){
@@ -3505,6 +3520,7 @@ function renderFileSearchResults(){
   const thumbnailRange=fileThumbnailWindowRange(list,total);
   const end=Math.min(total,Math.max(start+FILE_RESULT_WINDOW_SIZE,thumbnailRange.end));
   searchState.virtualStart=start;
+  searchState.virtualEnd=end;
   const rows=[];
   if(start>0) rows.push(`<div class="virtual-spacer" style="height:${start*FILE_RESULT_ROW_HEIGHT}px"></div>`);
   for(let index=start;index<end;index+=1){
@@ -3550,9 +3566,12 @@ async function loadFileSearchStatus({force=false}={}){
   if(!force && ['ready','searching','checking','initializing'].includes(search.engineStatus)) return search.engineStatus;
   const id=++search.statusId;
   if(search.engineStatus!=='indexing'){
+    const mounted=!force&&search.results.length&&search.query===$('#fileSearchInput')?.value.trim()
+      &&$('#fileResultList .file-row');
     search.engineStatus='checking';
     search.message='正在连接本机索引';
-    renderFileSearch();
+    if(mounted) $('#fileSearchSummary').textContent='正在核对最新结果…';
+    else renderFileSearch();
   }
   let result;
   try{
@@ -3608,80 +3627,162 @@ async function initializeFileSearch(){
   }
 }
 
+// Retain only a few, short-lived in-memory result pages. A preview never
+// substitutes for a fresh query, even if the last page was complete.
+const recentFileSearches=new Map();
+const filePreviewCollator=new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'});
+function fileSearchKey(search,query){
+  return [search.type,search.sort,search.direction,query].join('\n');
+}
+
+function rememberFileResults(search){
+  const key=fileSearchKey(search,search.query);
+  recentFileSearches.delete(key);
+  recentFileSearches.set(key,{at:performance.now(),query:search.query,rows:search.results,
+    type:search.type,sort:search.sort,direction:search.direction});
+  while(recentFileSearches.size>16) recentFileSearches.delete(recentFileSearches.keys().next().value);
+}
+
+function previewFileResults(search,query){
+  const now=performance.now();
+  for(const [key,entry] of recentFileSearches){
+    if(now-entry.at>30000) recentFileSearches.delete(key);
+  }
+  const exact=recentFileSearches.get(fileSearchKey(search,query));
+  if(exact) return exact.rows;
+  // Don't guess how Everything/Spotlight interpret paths, operators or quotes.
+  const literal=/^[\p{L}\p{N}._-]+$/u;
+  const lower=query.toLowerCase();
+  let best=[],origin=null;
+  for(const entry of Array.from(recentFileSearches.values()).reverse()){
+    if(entry.type!==search.type&&entry.type!=='all') continue;
+    const sameQuery=entry.query===query;
+    if(!sameQuery){
+      if(!literal.test(query)||!literal.test(entry.query)) continue;
+      const prior=entry.query.toLowerCase();
+      if(!lower.startsWith(prior)&&!prior.startsWith(lower)) continue;
+    }
+    const hits=entry.rows.filter(item=>{
+      if(!sameQuery&&!String(item.name||'').toLowerCase().includes(lower)) return false;
+      if(entry.type===search.type||search.type===item.kind) return true;
+      return item.kind==='file'&&fileSearchResultType(item)===search.type;
+    });
+    if(hits.length>best.length){best=hits;origin=entry;}
+    if(best.length>=300) break;
+  }
+  // Sort only the small matching preview. Everything or Spotlight still
+  // determines the final order and can return matches beyond the cached page.
+  if(origin&&(origin.sort!==search.sort||origin.direction!==search.direction)){
+    const key={path:'directory',name:'name',size:'size',modified:'modifiedAt'}[search.sort];
+    const numeric=search.sort==='modified'||search.sort==='size';
+    const direction=search.direction==='desc'?-1:1;
+    best.sort((a,b)=>{
+      const order=numeric?Number(a[key]??-1)-Number(b[key]??-1):filePreviewCollator.compare(a[key]||'',b[key]||'');
+      return direction*(order||filePreviewCollator.compare(a.path,b.path));
+    });
+  }
+  return best;
+}
+
+function sameFileResults(a,b){
+  return a===b||(a.length===b.length&&a.every((r,i)=>r.path===b[i].path&&r.kind===b[i].kind
+    &&r.size===b[i].size&&r.modifiedAt===b[i].modifiedAt&&r.name===b[i].name&&r.fileType===b[i].fileType));
+}
+
 function scheduleFileSearch({immediate=false}={}){
-  clearTimeout(state.fileSearch.debounceTimer);
-  hideFileThumbnailPreview();
-  resetFileThumbnailQueue();
-  state.fileSearch.requestId+=1;
+  const search=state.fileSearch;
   const query=String($('#fileSearchInput')?.value||'').trim();
-  state.fileSearch.query=query;
-  state.fileSearch.selectedIndex=-1;
-  state.fileSearch.virtualStart=-1;
-  if(!query){
-    state.fileSearch.results=[];
-    state.fileSearch.truncated=false;
-    if(state.fileSearch.engineStatus==='searching') state.fileSearch.engineStatus='ready';
-    Promise.resolve(api.cancelFileSearch()).catch(()=>{});
+  const key=fileSearchKey(search,query);
+  // An IME commit can emit compositionend, input and Enter together.
+  if(query&&search.engineStatus==='searching'&&search.pendingKey===key
+    &&(!immediate||!search.debounceTimer)) return;
+  clearTimeout(search.debounceTimer);
+  clearTimeout(search.clickTimer);
+  search.debounceTimer=null;
+  search.requestId+=1;
+  search.pendingKey=key;
+  search.query=query;
+  // On re-entry the previous rows may still be mounted during a status check.
+  // Once the input or filter changes, only that check should resume the search.
+  if(!query||search.engineStatus==='checking'){
+    hideFileThumbnailPreview();
+    resetFileThumbnailQueue();
+    search.results=[];
+    search.truncated=false;
+    search.selectedIndex=-1;
+    search.virtualStart=-1;
+    if(search.engineStatus==='searching') search.engineStatus='ready';
+    if(!query) Promise.resolve(api.cancelFileSearch()).catch(()=>{});
     renderFileSearch();
     return;
   }
-  if(['ready','searching'].includes(state.fileSearch.engineStatus)){
-    state.fileSearch.engineStatus='searching';
-    state.fileSearch.results=[];
-    state.fileSearch.truncated=false;
-    renderFileSearch();
+  if(['ready','searching'].includes(search.engineStatus)){
+    const preview=previewFileResults(search,query);
+    const unchanged=sameFileResults(search.results,preview)&&(!preview.length||!!$('#fileResultList .file-row'));
+    const wasSearching=search.engineStatus==='searching';
+    search.engineStatus='searching';
+    search.truncated=false;
+    if(!unchanged||(!wasSearching&&!preview.length)){
+      hideFileThumbnailPreview();
+      resetFileThumbnailQueue();
+      search.results=preview;
+      search.selectedIndex=preview.length?0:-1;
+      search.virtualStart=-1;
+      $('#fileResultList').scrollTop=0;
+      renderFileSearch();
+    }else{
+      renderFileSearch({keepRows:true});
+    }
   }
-  state.fileSearch.debounceTimer=setTimeout(runFileSearch,immediate?0:120);
+  const now=performance.now();
+  const delay=immediate?0:(query.length===1||now-search.lastInputAt<120?78:36);
+  search.lastInputAt=now;
+  search.debounceTimer=setTimeout(runFileSearch,delay);
 }
 
 async function runFileSearch(){
-  const query=String($('#fileSearchInput')?.value||'').trim();
+  const search=state.fileSearch;
+  search.debounceTimer=null;
+  const query=search.query;
   if(!query || state.view!=='search') return;
-  if(state.fileSearch.engineStatus!=='ready' && state.fileSearch.engineStatus!=='searching'){
-    // A single status request owns resuming the latest input. Never submit
-    // the older captured value after a cold start or a view change.
-    if(!['checking','initializing','indexing'].includes(state.fileSearch.engineStatus)) await loadFileSearchStatus({force:true});
+  if(search.engineStatus!=='ready' && search.engineStatus!=='searching'){
+    // Only the pending status request may resume the latest input.
+    if(!['checking','initializing','indexing'].includes(search.engineStatus)) await loadFileSearchStatus({force:true});
     return;
   }
-  const requestId=++state.fileSearch.requestId;
-  state.fileSearch.query=query;
+  const requestId=++search.requestId;
   let result;
   try{
-    result=await api.searchFiles(query,{
-      type:state.fileSearch.type,
-      sort:state.fileSearch.sort,
-      direction:state.fileSearch.direction,
-      limit:300,
-    });
+    result=await api.searchFiles(query,{type:search.type,sort:search.sort,direction:search.direction,limit:300});
   }catch(error){
-    if(requestId!==state.fileSearch.requestId) return;
-    state.fileSearch.engineStatus='error';
-    state.fileSearch.message='搜索服务暂时不可用，请稍后重试';
-    state.fileSearch.results=[];
-    renderFileSearch();
-    return;
+    result={status:'error',message:'搜索服务暂时不可用，请稍后重试'};
   }
-  if(requestId!==state.fileSearch.requestId || state.view!=='search') return;
-  if(result?.status==='canceled'){
-    state.fileSearch.engineStatus='ready';
-    state.fileSearch.results=[];
-    renderFileSearch();
-    return;
+  if(requestId!==search.requestId || state.view!=='search') return;
+  search.pendingKey='';
+  search.engineStatus=result?.status==='canceled'?'ready':result?.status||'error';
+  search.message=result?.message||'';
+  const rows=result?.status==='ready'&&Array.isArray(result.results)?result.results:[];
+  const keepRows=rows.length>0&&sameFileResults(search.results,rows);
+  if(!keepRows){
+    const selected=search.results[search.selectedIndex]?.path;
+    const next=selected?rows.findIndex(item=>item.path===selected):-1;
+    // Keep keyboard selection on the same file as the preview is replaced.
+    resetFileThumbnailQueue();
+    search.results=rows;
+    search.selectedIndex=rows.length?Math.max(0,next):-1;
+    const list=$('#fileResultList');
+    if(list) list.scrollTop=next<0?0:Math.min(list.scrollTop,Math.max(0,rows.length*FILE_RESULT_ROW_HEIGHT-list.clientHeight));
   }
-  state.fileSearch.engineStatus=result?.status||'error';
-  state.fileSearch.message=result?.message||'';
-  state.fileSearch.results=Array.isArray(result?.results)?result.results:[];
-  state.fileSearch.truncated=!!result?.truncated;
-  state.fileSearch.elapsedMs=Number(result?.elapsedMs||0);
-  state.fileSearch.selectedIndex=state.fileSearch.results.length?0:-1;
-  const list=$('#fileResultList');
-  if(list) list.scrollTop=0;
-  renderFileSearch();
-  if(state.fileSearch.engineStatus==='indexing') pollFileSearchStatus();
+  search.truncated=!!result?.truncated;
+  search.elapsedMs=Number(result?.elapsedMs||0);
+  if(result?.status==='ready') rememberFileResults(search);
+  renderFileSearch({keepRows});
+  if(search.engineStatus==='indexing') pollFileSearchStatus();
 }
 
-async function performFileSearchAction(action,index){
-  const item=state.fileSearch.results[Number(index)];
+async function performFileSearchAction(action,index,clickedPath=''){
+  // The index may have changed during the single/double-click delay.
+  const item=clickedPath?state.fileSearch.results.find(row=>row.path===clickedPath):state.fileSearch.results[Number(index)];
   if(!item?.path) return;
   try{
     if(action==='copy'){
@@ -6127,6 +6228,8 @@ async function switchView(view,{skipCoach=false}={}){
     state.fileSearch.statusId+=1;
     state.fileSearch.engineStatus='idle';
     clearTimeout(state.fileSearch.debounceTimer);
+    state.fileSearch.debounceTimer=null;
+    state.fileSearch.pendingKey='';
     clearTimeout(state.fileSearch.clickTimer);
     hideFileThumbnailPreview();
     resetFileThumbnailQueue();
@@ -6149,7 +6252,17 @@ async function switchView(view,{skipCoach=false}={}){
   if(view==='clipboard') renderClipboardFilters(), renderClipboard();
   if(view==='notes') renderNoteProjects(), renderNotes();
   if(view==='search'){
-    renderFileSearch();
+    const search=state.fileSearch;
+    // A status check on re-entry must not blink or replace the previous rows.
+    // If there is no recent preview, let loadFileSearchStatus draw its own state.
+    if(search.query&&previewFileResults(search,search.query).length){
+      renderFileSearch({keepRows:true});
+      scheduleVisibleFileThumbnails();
+    }else if(search.engineStatus==='idle'){
+      search.results=[];
+      search.selectedIndex=-1;
+      search.virtualStart=-1;
+    }
     loadFileSearchStatus();
     setTimeout(()=>$('#fileSearchInput')?.focus(),60);
   }
@@ -8877,7 +8990,7 @@ function showUpdateDialog(){
   showModal(`
     <div data-update-dialog>
       <div class="modal-header"><h3>软件更新</h3><button class="modal-close" id="closeModal">×</button></div>
-      <div class="update-version-line"><b>玄念 ${escapeHtml(update.currentVersion || '9.3.7')}</b><span>${hasNewerUpdateVersion(update)?`最新版本 ${escapeHtml(update.version)}`:'稳定更新通道'}</span></div>
+      <div class="update-version-line"><b>玄念 ${escapeHtml(update.currentVersion || '9.3.8')}</b><span>${hasNewerUpdateVersion(update)?`最新版本 ${escapeHtml(update.version)}`:'稳定更新通道'}</span></div>
       <div class="modal-message">${escapeHtml(updateStatusText())}</div>
       <p class="update-network-tip">启动后自动检查更新。下载中断后可以续传，安装前会再次校验文件。</p>
       ${busy||downloaded?`<div class="update-progress"><span style="width:${downloaded?100:progress}%"></span></div>`:''}

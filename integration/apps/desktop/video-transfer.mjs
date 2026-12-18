@@ -40,8 +40,9 @@ async function mediaProxy(target,retry){
  if(retry&&target.protocol==='https:'&&addresses.every(a=>publicAddress(a.address)))return configured;
  return '';
 }
-async function openMediaResponse(url,{signal,referer='',headers={},useSystemProxy=false,allowTestLoopback=false,range='',retryProxy=false}={},redirects=0){
+export async function openMediaResponse(url,{signal,referer='',headers={},useSystemProxy=false,allowTestLoopback=false,range='',retryProxy=false,checkTarget}={},redirects=0){
  signal?.throwIfAborted();if(redirects>5)throw fail('下载重定向次数过多');const target=remoteUrl(url,{allowTestLoopback});
+ checkTarget?.(target);
  const resolveAddress=(host,options,callback)=>{lookup(host,{all:true}).then(records=>{if(!records.length||!allowTestLoopback&&records.some(r=>!publicAddress(r.address)))throw fail('下载地址解析到本机或内网');options?.all?callback(null,records):callback(null,records[0].address,records[0].family);}).catch(callback);};
  const safeHeaders=Object.fromEntries(Object.entries(headers).filter(([k,v])=>/^(user-agent|referer|origin|cookie|authorization|accept)$/i.test(k)&&typeof v==='string'&&!/[\r\n]/.test(v)));
  const requestHeaders={'User-Agent':'Mozilla/5.0','Accept':'*/*',...(referer?{Referer:referer}:{}),...safeHeaders};
@@ -52,16 +53,37 @@ async function openMediaResponse(url,{signal,referer='',headers={},useSystemProx
  else response=await new Promise((resolve,reject)=>{const request=(target.protocol==='https:'?httpsRequest:httpRequest)(target,{method:'GET',signal,lookup:resolveAddress,headers:requestHeaders},resolve);request.once('error',reject);request.setTimeout(45000,()=>request.destroy(fail('下载连接超时')));request.end();});
  // A reset can arrive before iteration starts or while discarding an ignored range.
  response.on('error',()=>{});
- if([301,302,303,307,308].includes(response.statusCode)){const location=response.headers.location;response.destroy();if(!location)throw fail('下载重定向缺少地址');const next=new URL(location,target);const forwarded=next.origin===target.origin?safeHeaders:Object.fromEntries(Object.entries(safeHeaders).filter(([k])=>!/^(cookie|authorization)$/i.test(k)));return openMediaResponse(next.href,{signal,referer,headers:forwarded,useSystemProxy,allowTestLoopback,range,retryProxy},redirects+1);}
+ if([301,302,303,307,308].includes(response.statusCode)){const location=response.headers.location;response.destroy();if(!location)throw fail('下载重定向缺少地址');const next=new URL(location,target);const forwarded=next.origin===target.origin?safeHeaders:Object.fromEntries(Object.entries(safeHeaders).filter(([k])=>!/^(cookie|authorization)$/i.test(k)));return openMediaResponse(next.href,{signal,referer,headers:forwarded,useSystemProxy,allowTestLoopback,range,retryProxy,checkTarget},redirects+1);}
  return response;
+}
+
+// Validate a direct link before showing download controls. This is also the
+// one-byte sizing request used by preview. An ignored Range is closed immediately.
+export async function probeDirectVideo(url,{signal,allowTestLoopback=false}={}){
+ const response=await openMediaResponse(url,{signal,allowTestLoopback,useSystemProxy:true,range:'bytes=0-0'});
+ try{
+  const status=response.statusCode;
+  if([400,405,416,501].includes(status))return null; // no usable range support
+  if(status===401||status===403)throw fail('视频地址需要授权或已过期，请重新复制公开链接','VIDEO_URL_RESTRICTED');
+  if(status!==200&&status!==206)throw fail('视频地址不可用（HTTP '+status+'），请确认链接是否仍有效','VIDEO_URL_UNAVAILABLE');
+  if(/(?:text\/|html|xml|json|mpegurl|image\/|audio\/)/i.test(response.headers['content-type']||''))
+   throw fail('此链接返回了网页或其他内容，没有返回视频文件','VIDEO_UNEXPECTED_RESPONSE');
+  if(response.headers['content-length']==='0')throw fail('此链接返回空文件','VIDEO_UNEXPECTED_RESPONSE');
+  if(status===200)return null;
+  const range=/^bytes 0-0\/(\d+)$/i.exec(response.headers['content-range']||'');
+  const total=Number(range?.[1]);
+  if(!Number.isSafeInteger(total)||total<2)return null;
+  if(total>1024*1024*1024)throw fail('媒体超过 1 GB 下载限制');
+  return total;
+ }finally{response.destroy();}
 }
 
 // A preview reads a limited prefix, never a full-file fallback. Servers which
 // ignore Range, live streams, and protected shares can still be played on demand.
-export async function readPreviewSample(url,{signal,headers,allowTestLoopback=false}={}){
+export async function readPreviewSample(url,{signal,headers,allowTestLoopback=false,checkTarget,knownTotal}={}){
  const limit=512*1024;
  const read=async end=>{
-  const response=await openMediaResponse(url,{signal,headers,allowTestLoopback,useSystemProxy:true,range:'bytes=0-'+end});
+  const response=await openMediaResponse(url,{signal,headers,allowTestLoopback,checkTarget,useSystemProxy:true,range:'bytes=0-'+end});
   try{
    const range=/^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers['content-range']||'');
    if(response.statusCode!==206||!range||Number(range[1])!==end||Number(range[2])<=end+1||
@@ -75,8 +97,8 @@ export async function readPreviewSample(url,{signal,headers,allowTestLoopback=fa
    return length===end+1?{bytes:Buffer.concat(chunks),total:Number(range[2])}:null;
   }finally{response.destroy();}
  };
- const probe=await read(0);
- if(!probe||probe.total<4096)return null;
+ const probe=knownTotal===undefined?await read(0):{total:knownTotal};
+ if(!probe||!Number.isSafeInteger(probe.total)||probe.total<4096)return null;
  // Leave at least three quarters of even a short clip for the actual download.
  const result=await read(Math.min(limit,Math.floor(probe.total/4))-1);
  return result?.total===probe.total?result.bytes:null;
@@ -99,10 +121,10 @@ export async function transferFile(url,path,options={}){
  }
 }
 
-async function transferOnce(url,path,{signal,onProgress=()=>{},referer='',headers={},allowPlaylist=false,allowText=false,useSystemProxy=false,allowTestLoopback=false,retryProxy=false,maxBytes=1024*1024*1024}={}){
- const response=await openMediaResponse(url,{signal,referer,headers,useSystemProxy,allowTestLoopback,retryProxy});
- if(response.statusCode!==200){response.resume();throw fail('下载站返回 HTTP '+response.statusCode);}
- const contentType=String(response.headers['content-type']||'');if(!allowPlaylist&&!allowText&&/text\/|(?:json|html|xml|mpegurl)/i.test(contentType)){response.resume();throw fail('下载站返回网页或播放清单，没有返回完整媒体文件');}
+async function transferOnce(url,path,{signal,onProgress=()=>{},referer='',headers={},allowPlaylist=false,allowText=false,useSystemProxy=false,allowTestLoopback=false,retryProxy=false,checkTarget,maxBytes=1024*1024*1024}={}){
+ const response=await openMediaResponse(url,{signal,referer,headers,useSystemProxy,allowTestLoopback,retryProxy,checkTarget});
+ if(response.statusCode!==200){response.destroy();throw Object.assign(fail('下载站返回 HTTP '+response.statusCode),{status:response.statusCode});}
+ const contentType=String(response.headers['content-type']||'');if(!allowPlaylist&&!allowText&&/text\/|(?:json|html|xml|mpegurl)/i.test(contentType)){response.destroy();throw fail('下载站返回网页或播放清单，没有返回完整媒体文件','VIDEO_UNEXPECTED_RESPONSE');}
  const total=Number(response.headers['content-length'])||0;if(total>maxBytes){response.destroy();throw fail('媒体超过 1 GB 下载限制');}
  const temporary=path+'.partial';let file;
  try{await mkdir(dirname(path),{recursive:true});file=await open(temporary,'wx');}

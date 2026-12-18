@@ -13,12 +13,19 @@ internal static class XuanNianFileSearchHelper
     private const int WM_COPYDATA = 0x004A;
     private const int WM_CLOSE = 0x0010;
     private const int Query2Unicode = 18;
+    private const int EverythingIpc = 0x0400;
+    private const int IsDbLoaded = 401;
+    private const int IsFileInfoIndexed = 411;
+    private const int FileSize = 1;
+    private const int DateModified = 4;
     private const uint RequestName = 0x00000001;
     private const uint RequestPath = 0x00000002;
     private const uint RequestSize = 0x00000010;
     private const uint RequestDateModified = 0x00000040;
-    private const uint RequestAttributes = 0x00000100;
-    private const uint FileAttributeDirectory = 0x00000010;
+    // Query2 already includes folder/volume flags for every result. Asking for
+    // attributes as well makes Everything read them from disk on an unindexed volume.
+    private const uint ItemFolderOrVolume = 0x00000003;
+    private const uint ResultFields = RequestName | RequestPath | RequestSize | RequestDateModified;
     private const int QueryHeaderBytes = 28;
     private const int ListHeaderBytes = 20;
     private const int ItemBytes = 8;
@@ -41,6 +48,25 @@ internal static class XuanNianFileSearchHelper
     [DllImport("user32.dll")]
     private static extern bool PostMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr SendMessageTimeout(IntPtr window, int message, IntPtr wParam,
+        IntPtr lParam, uint flags, uint milliseconds, out IntPtr result);
+
+    private static bool? IndexFlag(IntPtr window, int command, int value)
+    {
+        IntPtr result;
+        if (SendMessageTimeout(window, EverythingIpc, new IntPtr(command), new IntPtr(value),
+            0x0002, 450, out result) == IntPtr.Zero) return null;
+        return result != IntPtr.Zero;
+    }
+
+    private static IntPtr FindIndex(string instance)
+    {
+        string name = "EVERYTHING_TASKBAR_NOTIFICATION";
+        if (!string.IsNullOrEmpty(instance)) name += "_(" + instance + ")";
+        return FindWindow(name, null);
+    }
+
     private sealed class ResultItem
     {
         public string path { get; set; }
@@ -61,7 +87,7 @@ internal static class XuanNianFileSearchHelper
     private sealed class SearchWindow : NativeWindow
     {
         private readonly Dictionary<uint, long> startedAt = new Dictionary<uint, long>();
-        private readonly JavaScriptSerializer serializer = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+        private volatile uint latestRequest;
         private readonly object outputLock = new object();
 
         public SearchWindow()
@@ -73,6 +99,7 @@ internal static class XuanNianFileSearchHelper
         {
             lock (startedAt)
             {
+                latestRequest = requestId;
                 startedAt.Clear();
                 startedAt[requestId] = timestamp;
             }
@@ -88,7 +115,7 @@ internal static class XuanNianFileSearchHelper
             lock (startedAt)
             {
                 long value;
-                if (!startedAt.TryGetValue(requestId, out value)) return Stopwatch.GetTimestamp();
+                if (!startedAt.TryGetValue(requestId, out value)) return -1;
                 startedAt.Remove(requestId);
                 return value;
             }
@@ -102,6 +129,20 @@ internal static class XuanNianFileSearchHelper
                 Console.WriteLine(prefix + "\t" + requestId + "\t" + encoded);
                 Console.Out.Flush();
             }
+        }
+
+        public void Probe(uint requestId, string instance)
+        {
+            // Loading, disconnected and busy are distinct. No whole-index query
+            // or process launch is needed just to open the search view.
+            IntPtr window = FindIndex(instance);
+            bool connected = window != IntPtr.Zero;
+            bool? ready = connected ? IndexFlag(window, IsDbLoaded, 0) : false;
+            bool size = ready == true && IndexFlag(window, IsFileInfoIndexed, FileSize) == true;
+            bool modified = ready == true && IndexFlag(window, IsFileInfoIndexed, DateModified) == true;
+            var payload = new { connected = connected, loaded = ready == true, timedOut = ready == null,
+                size = size, modified = modified };
+            WriteResponse("R", requestId, new JavaScriptSerializer().Serialize(payload));
         }
 
         public void WriteError(uint requestId, string message)
@@ -121,58 +162,76 @@ internal static class XuanNianFileSearchHelper
             {
                 CopyDataStruct data = (CopyDataStruct)Marshal.PtrToStructure(message.LParam, typeof(CopyDataStruct));
                 uint requestId = unchecked((uint)data.dwData.ToInt64());
-                try
-                {
-                    ResultPayload payload = ParseResults(data.lpData, data.cbData, TakeStartedAt(requestId));
-                    WriteResponse("R", requestId, serializer.Serialize(payload));
-                }
-                catch (Exception error)
-                {
-                    WriteError(requestId, error.Message);
-                }
                 message.Result = new IntPtr(1);
+                long started = TakeStartedAt(requestId);
+                if (started < 0) return;
+                // WM_COPYDATA belongs to the sender. Copy it once and return immediately
+                // so the index doesn't wait for our JSON encoder or a full stdout pipe.
+                if (data.lpData == IntPtr.Zero || data.cbData < ListHeaderBytes || data.cbData > 32 * 1024 * 1024)
+                {
+                    WriteError(requestId, "搜索结果格式无效");
+                    return;
+                }
+                byte[] bytes = new byte[data.cbData];
+                Marshal.Copy(data.lpData, bytes, 0, bytes.Length);
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    if (requestId != latestRequest) return;
+                    try
+                    {
+                        ResultPayload payload = ParseResults(bytes, started);
+                        if (requestId != latestRequest) return;
+                        var serializer = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+                        string json = serializer.Serialize(payload);
+                        if (requestId == latestRequest) WriteResponse("R", requestId, json);
+                    }
+                    catch (Exception error)
+                    {
+                        if (requestId == latestRequest) WriteError(requestId, error.Message);
+                    }
+                });
                 return;
             }
             base.WndProc(ref message);
         }
 
-        private static ResultPayload ParseResults(IntPtr pointer, int byteLength, long started)
+        private static ResultPayload ParseResults(byte[] bytes, long started)
         {
-            if (pointer == IntPtr.Zero || byteLength < ListHeaderBytes) throw new InvalidDataException("搜索结果格式无效");
-            int total = unchecked((int)(uint)Marshal.ReadInt32(pointer, 0));
-            int count = unchecked((int)(uint)Marshal.ReadInt32(pointer, 4));
-            uint requestFlags = unchecked((uint)Marshal.ReadInt32(pointer, 12));
-            if (count < 0 || count > 100000 || ListHeaderBytes + count * ItemBytes > byteLength) throw new InvalidDataException("搜索结果数量无效");
+            int total = BitConverter.ToInt32(bytes, 0);
+            int count = BitConverter.ToInt32(bytes, 4);
+            uint requestFlags = BitConverter.ToUInt32(bytes, 12);
+            if (count < 0 || count > 2000 || ListHeaderBytes + count * ItemBytes > bytes.Length)
+                throw new InvalidDataException("搜索结果数量无效");
+            if ((requestFlags & (RequestName | RequestPath)) != (RequestName | RequestPath) || (requestFlags & ~ResultFields) != 0)
+                throw new InvalidDataException("搜索结果字段无效");
             List<ResultItem> results = new List<ResultItem>(count);
             for (int index = 0; index < count; index++)
             {
                 int itemOffset = ListHeaderBytes + index * ItemBytes;
-                uint flags = unchecked((uint)Marshal.ReadInt32(pointer, itemOffset));
-                int dataOffset = unchecked((int)(uint)Marshal.ReadInt32(pointer, itemOffset + 4));
-                if (dataOffset < 0 || dataOffset >= byteLength) continue;
-                IntPtr cursor = IntPtr.Add(pointer, dataOffset);
-                string name = ReadText(ref cursor, requestFlags, RequestName);
-                string directory = ReadText(ref cursor, requestFlags, RequestPath);
+                uint flags = BitConverter.ToUInt32(bytes, itemOffset);
+                int cursor = BitConverter.ToInt32(bytes, itemOffset + 4);
+                if (cursor < ListHeaderBytes + count * ItemBytes || cursor >= bytes.Length)
+                    throw new InvalidDataException("搜索结果偏移量无效");
+                string name = ReadText(bytes, ref cursor);
+                string directory = ReadText(bytes, ref cursor);
                 long? size = null;
                 if ((requestFlags & RequestSize) != 0)
                 {
-                    size = Marshal.ReadInt64(cursor);
-                    cursor = IntPtr.Add(cursor, 8);
+                    long rawSize = BitConverter.ToInt64(bytes, cursor);
+                    cursor += 8;
+                    if (rawSize >= 0) size = rawSize;
                 }
                 long? modifiedAt = null;
                 if ((requestFlags & RequestDateModified) != 0)
                 {
-                    long fileTime = Marshal.ReadInt64(cursor);
-                    cursor = IntPtr.Add(cursor, 8);
+                    long fileTime = BitConverter.ToInt64(bytes, cursor);
                     if (fileTime > 0)
                     {
                         try { modifiedAt = (long)(DateTime.FromFileTimeUtc(fileTime) - UnixEpoch).TotalMilliseconds; }
-                        catch { modifiedAt = null; }
+                        catch (ArgumentOutOfRangeException) { }
                     }
                 }
-                uint attributes = 0;
-                if ((requestFlags & RequestAttributes) != 0) attributes = unchecked((uint)Marshal.ReadInt32(cursor));
-                bool isFolder = (attributes & FileAttributeDirectory) != 0 || (flags & 0x00000001) != 0;
+                bool isFolder = (flags & ItemFolderOrVolume) != 0;
                 string fullPath = string.IsNullOrEmpty(directory) ? name : Path.Combine(directory, name);
                 results.Add(new ResultItem
                 {
@@ -188,14 +247,14 @@ internal static class XuanNianFileSearchHelper
             return new ResultPayload { total = total, elapsedMs = Math.Max(0, (int)Math.Round(elapsed)), results = results };
         }
 
-        private static string ReadText(ref IntPtr cursor, uint flags, uint flag)
+        private static string ReadText(byte[] bytes, ref int cursor)
         {
-            if ((flags & flag) == 0) return string.Empty;
-            int length = unchecked((int)(uint)Marshal.ReadInt32(cursor));
-            cursor = IntPtr.Add(cursor, 4);
-            if (length < 0 || length > 32768) throw new InvalidDataException("搜索结果文本长度无效");
-            string value = length == 0 ? string.Empty : (Marshal.PtrToStringUni(cursor, length) ?? string.Empty);
-            cursor = IntPtr.Add(cursor, checked((length + 1) * 2));
+            int length = BitConverter.ToInt32(bytes, cursor);
+            cursor += 4;
+            if (length < 0 || length > 32768 || bytes.Length - cursor < (length + 1) * 2)
+                throw new InvalidDataException("搜索结果文本长度无效");
+            string value = Encoding.Unicode.GetString(bytes, cursor, length * 2);
+            cursor += (length + 1) * 2;
             return value;
         }
     }
@@ -225,17 +284,22 @@ internal static class XuanNianFileSearchHelper
             }
             string[] fields = line.Split('\t');
             uint requestId;
-            if (fields.Length < 8 || fields[0] != "Q" || !uint.TryParse(fields[1], out requestId)) continue;
+            if (fields.Length < 3 || !uint.TryParse(fields[1], out requestId)) continue;
             try
             {
                 string instance = Decode(fields[2]);
+                if (fields[0] == "P") { replyWindow.Probe(requestId, instance); continue; }
+                if (fields.Length < 8 || fields[0] != "Q") continue;
                 string query = Decode(fields[3]);
                 string type = fields[4];
                 string sort = fields[5];
                 string direction = fields[6];
                 uint limit;
                 if (!uint.TryParse(fields[7], out limit)) limit = 300;
-                SendQuery(replyWindow, requestId, instance, query, type, sort, direction, Math.Max(1, Math.Min(2000, limit)));
+                uint bits = ResultFields;
+                if (fields.Length > 8 && fields[8] == "0") bits &= ~RequestSize;
+                if (fields.Length > 9 && fields[9] == "0") bits &= ~RequestDateModified;
+                SendQuery(replyWindow, requestId, instance, query, type, sort, direction, Math.Max(1, Math.Min(2000, limit)), bits);
             }
             catch (Exception error)
             {
@@ -259,11 +323,9 @@ internal static class XuanNianFileSearchHelper
         return descending ? 2u : 1u;
     }
 
-    private static void SendQuery(SearchWindow replyWindow, uint requestId, string instance, string query, string type, string sort, string direction, uint limit)
+    private static void SendQuery(SearchWindow replyWindow, uint requestId, string instance, string query, string type, string sort, string direction, uint limit, uint bits)
     {
-        string windowClass = "EVERYTHING_TASKBAR_NOTIFICATION";
-        if (!string.IsNullOrEmpty(instance)) windowClass += "_(" + instance + ")";
-        IntPtr everythingWindow = FindWindow(windowClass, null);
+        IntPtr everythingWindow = FindIndex(instance);
         if (everythingWindow == IntPtr.Zero)
         {
             replyWindow.WriteError(requestId, "文件索引进程未运行");
@@ -286,7 +348,7 @@ internal static class XuanNianFileSearchHelper
             Marshal.WriteInt32(queryPointer, 8, 0);
             Marshal.WriteInt32(queryPointer, 12, 0);
             Marshal.WriteInt32(queryPointer, 16, unchecked((int)limit));
-            Marshal.WriteInt32(queryPointer, 20, unchecked((int)(RequestName | RequestPath | RequestSize | RequestDateModified | RequestAttributes)));
+            Marshal.WriteInt32(queryPointer, 20, unchecked((int)bits));
             Marshal.WriteInt32(queryPointer, 24, unchecked((int)SortValue(sort, direction)));
             Marshal.Copy(searchBytes, 0, IntPtr.Add(queryPointer, QueryHeaderBytes), searchBytes.Length);
             CopyDataStruct copyData = new CopyDataStruct

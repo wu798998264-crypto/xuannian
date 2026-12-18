@@ -63,6 +63,16 @@ function verifyParsers() {
   assert.strictEqual(results[1].kind, 'folder');
   assert.strictEqual(results[1].size, null);
   assert(compareResults(results[0], results[1], 'name', 'asc') > 0);
+  const minimal = '\ufeffName,Path,Size,Date Modified\r\n"空白🎵.txt",C:\\测试,0,2026-07-01T00:00:00\r\n"文件夹,一",D:\\测试,,\r\n';
+  const plain = parseEverythingCsv(minimal);
+  assert.equal(plain[0].kind, 'file');
+  assert.equal(plain[0].size, 0);
+  assert.equal(plain[0].path, 'C:\\测试\\空白🎵.txt');
+  assert.equal(plain[1].kind, 'folder');
+  assert.equal(plain[1].path, 'D:\\测试\\文件夹,一');
+  assert.equal(parseEverythingCsv(minimal, 'file')[1].kind, 'file');
+  assert.equal(parseEverythingCsv(minimal, 'folder')[0].kind, 'folder');
+  assert(compareResults({name:'项目2'}, {name:'项目10'}, 'name', 'asc') < 0);
 }
 
 function verifyWindowsHelperStarts() {

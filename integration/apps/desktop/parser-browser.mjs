@@ -45,10 +45,26 @@ export function createParserBrowser({BrowserWindow,allowTestLoopback=false}={}){
    });
    await win.loadURL('about:blank');log('blank-ready');wc.debugger.attach('1.3');log('attached');await wc.debugger.sendCommand('Page.enable');log('enabled');
    for(const script of scripts)if(typeof script==='string')await wc.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument',{source:script});
-   let navigationError;void win.loadURL(url).then(()=>log('loaded')).catch(e=>navigationError=e);log('navigating');
+   let navigationError;
+   wc.on('did-fail-load',(_event,code,_description,_url,main)=>{
+    // Redirects and renderer-driven navigation normally cancel a previous load.
+    if(main&&code!==-3&&!signal?.aborted&&!win.isDestroyed()){
+     terminalError=failure('无法加载作品页，请检查网络或分享链接（'+code+'）','PARSER_NAVIGATION_FAILED');
+    }
+   });
+   wc.on('did-navigate',(_event,_url,status)=>{
+    if(!manualVerification&&(status===404||status===410)){
+     terminalError=failure('作品页已失效或内容已被移除','PARSER_NOT_FOUND');
+    }
+   });
+   void win.loadURL(url).then(()=>log('loaded')).catch(e=>{if(e.errno!==-3&&e.code!=='ERR_ABORTED')navigationError=e;});
+   log('navigating');
    const deadline=Date.now()+normalTimeout;let reason;
    while(waiting||Date.now()<deadline){check();
     try{reason=await wc.executeJavaScript(pageGate);}catch{}check();
+    if(navigationError&&!wc.isLoadingMainFrame()&&wc.getURL()==='about:blank'){
+     throw failure('无法加载作品页，请检查网络或分享链接','PARSER_NAVIGATION_FAILED');
+    }
     if(reason==='verification')beginVerification();
     else{
      let state;try{state=await wc.executeJavaScript(ready);}catch{}check();

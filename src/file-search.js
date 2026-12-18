@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const net = require('node:net');
 const { spawn, execFile } = require('child_process');
 
 const EVERYTHING_INSTANCE = 'XuanNianSearch';
@@ -123,7 +124,7 @@ function normalizedHeader(value) {
   return String(value || '').toLowerCase().replace(/[^a-z]/g, '');
 }
 
-function parseEverythingCsv(text) {
+function parseEverythingCsv(text, type = 'all') {
   const rows = parseDelimited(text);
   if (rows.length < 2) return [];
   const headers = rows[0].map(normalizedHeader);
@@ -136,8 +137,8 @@ function parseEverythingCsv(text) {
   if (nameIndex < 0) return [];
   const results = [];
   for (const columns of rows.slice(1)) {
-    const name = String(columns[nameIndex] || '').trim();
-    const directory = pathIndex >= 0 ? String(columns[pathIndex] || '').trim() : '';
+    const name = String(columns[nameIndex] || '');
+    const directory = pathIndex >= 0 ? String(columns[pathIndex] || '') : '';
     if (!name) continue;
     const fullPath = directory ? path.win32.join(directory, name) : name;
     const attributes = attributesIndex >= 0 ? String(columns[attributesIndex] || '') : '';
@@ -149,7 +150,10 @@ function parseEverythingCsv(text) {
       path: fullPath,
       name,
       directory,
-      kind: /d/i.test(attributes) ? 'folder' : 'file',
+      // es leaves Size blank for folders but prints "0" for empty files.
+      // An explicit type or legacy Attributes column is more authoritative.
+      kind: (type === 'folder' || (type === 'all' && (attributesIndex >= 0
+        ? /d/i.test(attributes) : sizeIndex >= 0 && rawSize === ''))) ? 'folder' : 'file',
       size,
       modifiedAt,
     }));
@@ -157,13 +161,15 @@ function parseEverythingCsv(text) {
   return results;
 }
 
+const compareNames = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' }).compare;
+
 function compareResults(a, b, sort, direction) {
   let result = 0;
   if (sort === 'size') result = Number(a.size ?? -1) - Number(b.size ?? -1);
   else if (sort === 'modified') result = Number(a.modifiedAt || 0) - Number(b.modifiedAt || 0);
-  else if (sort === 'path') result = String(a.directory || '').localeCompare(String(b.directory || ''), 'zh-CN', { numeric: true, sensitivity: 'base' });
-  else result = String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN', { numeric: true, sensitivity: 'base' });
-  if (result === 0) result = String(a.path || '').localeCompare(String(b.path || ''), 'zh-CN', { numeric: true, sensitivity: 'base' });
+  else if (sort === 'path') result = compareNames(a.directory || '', b.directory || '');
+  else result = compareNames(a.name || '', b.name || '');
+  if (result === 0) result = compareNames(a.path || '', b.path || '');
   return direction === 'desc' ? -result : result;
 }
 
@@ -202,6 +208,47 @@ function runCapture(executable, args, options = {}) {
     child.on('error', (error) => finish({ code: -1, stdout, stderr: error.message, error }));
     child.on('close', (code) => finish({ code: Number(code ?? -1), stdout, stderr }));
   });
+}
+
+// Redirected es.exe stdout uses the Windows console code page, even with
+// -utf8-bom. Its export mode writes UTF-8. An ephemeral, random named pipe
+// gives us that byte stream without saving any result paths to a temp file.
+async function captureEverythingCsv(executable, args, options) {
+  const pipe = '\\\\.\\pipe\\xuannian-es-' + crypto.randomUUID();
+  let socket, timer, complete;
+  const drained = new Promise(resolve => { complete = resolve; });
+  const server = net.createServer(connection => {
+    if (socket) { connection.destroy(); return; }
+    socket = connection;
+    const chunks = [];
+    let bytes = 0;
+    connection.on('data', chunk => {
+      bytes += chunk.length;
+      if (bytes > 32 * 1024 * 1024) { complete(null); connection.destroy(); return; }
+      chunks.push(chunk);
+    });
+    connection.once('end', () => complete(Buffer.concat(chunks, bytes).toString('utf8')));
+    connection.once('error', () => complete(null));
+    connection.once('close', () => complete(null));
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      server.on('error', error => { reject(error); complete(null); });
+      server.listen(pipe, resolve);
+    });
+    if (options.canceled()) return { code: -1 };
+    const result = await runCapture(executable, ['-export-csv', pipe, '-utf8-bom', ...args], options);
+    if (result.code !== 0) return result;
+    timer = setTimeout(() => complete(null), 750);
+    const stdout = await drained;
+    return stdout === null ? { code: -1 } : { ...result, stdout };
+  } catch (error) {
+    return { code: -1, error };
+  } finally {
+    clearTimeout(timer);
+    socket?.destroy();
+    server.close();
+  }
 }
 
 async function mapWithConcurrency(items, limit, mapper) {
@@ -285,10 +332,12 @@ class FileSearchService {
       if (!currentMatches) fs.copyFileSync(source, target);
     }
     const helperSource = this.windowsHelperSource();
-    const helperTarget = path.join(targetDirectory, 'XuanNianFileSearchHelper.exe');
     if (!fs.existsSync(helperSource)) throw new Error('搜索助手资源缺失');
-    const helperMatches = fs.existsSync(helperTarget) && sha256File(helperTarget) === sha256File(helperSource);
-    if (!helperMatches) fs.copyFileSync(helperSource, helperTarget);
+    // A helper from a previous installation can still be draining its last
+    // response. Never replace a live executable, or fall back to that old copy.
+    const helperHash = sha256File(helperSource);
+    const helperTarget = path.join(targetDirectory, `XuanNianFileSearchHelper-${helperHash.slice(0, 12)}.exe`);
+    if (!fs.existsSync(helperTarget) || sha256File(helperTarget) !== helperHash) fs.copyFileSync(helperSource, helperTarget);
     const setupHelper = this.windowsSetupHelperSource();
     if (!fs.existsSync(setupHelper)) throw new Error('玄念全盘查找初始化组件缺失');
     const configPath = path.join(targetDirectory, 'XuanNianSearch.ini');
@@ -329,12 +378,13 @@ class FileSearchService {
     else resolve?.();
   }
 
-  failHelperRequests(error) {
-    for (const pending of this.helperPending.values()) {
+  failHelperRequests(error, queriesOnly = false) {
+    for (const [id, pending] of this.helperPending) {
+      if (queriesOnly && pending.probe) continue;
+      this.helperPending.delete(id);
       clearTimeout(pending.timer);
       pending.reject(error);
     }
-    this.helperPending.clear();
   }
 
   handleHelperExit(error = new Error('搜索助手已退出'), child = this.helperProcess) {
@@ -414,7 +464,8 @@ class FileSearchService {
   cancelHelperQueries() {
     const error = new Error('搜索已取消');
     error.code = 'SEARCH_CANCELED';
-    this.failHelperRequests(error);
+    // A status probe is shared by all pending inputs during a cold start.
+    this.failHelperRequests(error, true);
   }
 
   stopWindowsHelper() {
@@ -422,15 +473,16 @@ class FileSearchService {
     if (!child) return;
     try { child.stdin.write('EXIT\n'); } catch {}
     setTimeout(() => {
-      if (this.helperProcess === child) {
+      if (child.exitCode == null && !child.killed) {
         try { child.kill(); } catch {}
       }
     }, 300).unref?.();
   }
 
   async queryWindowsHelper(engine, instance, query, options, generation) {
+    const probe = generation === undefined;
     await this.startWindowsHelper(engine);
-    if (generation !== this.queryGeneration) {
+    if (this.closed || (!probe && generation !== this.queryGeneration)) {
       const error = new Error('搜索已取消');
       error.code = 'SEARCH_CANCELED';
       throw error;
@@ -441,17 +493,22 @@ class FileSearchService {
     if (!this.helperRequestId) this.helperRequestId = 1;
     const requestId = this.helperRequestId;
     const encode = (value) => Buffer.from(String(value || ''), 'utf8').toString('base64');
-    const command = [
+    const fields = this.lastWindowsStatus?.indexedFields;
+    const command = (probe ? ['P', requestId, encode(instance)] : [
       'Q', requestId, encode(instance), encode(query), options.type,
-      options.sort, options.direction, options.limit,
-    ].join('\t');
+      options.sort, options.direction, options.limit, fields?.size === false ? '0' : '1',
+      fields?.modified === false ? '0' : '1',
+    ]).join('\t');
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.helperPending.delete(requestId);
-        reject(new Error('文件索引查询超时'));
+        const error = new Error('文件索引查询超时');
+        error.code = 'INDEX_QUERY_TIMEOUT';
+        reject(error);
         this.stopWindowsHelper();
-      }, 5500);
-      this.helperPending.set(requestId, { resolve, reject, timer });
+        this.handleHelperExit(error, child);
+      }, probe ? 2000 : 8000);
+      this.helperPending.set(requestId, { resolve, reject, timer, probe });
       child.stdin.write(`${command}\n`, (error) => {
         if (!error) return;
         const pending = this.helperPending.get(requestId);
@@ -474,6 +531,23 @@ class FileSearchService {
     if (result.code !== 0) return { connected: false, count: 0, code: result.code, timedOut: !!result.timedOut };
     const count = Number(String(result.stdout || '').replace(/[^0-9]/g, ''));
     return { connected: true, count: Number.isFinite(count) ? count : 0, code: 0 };
+  }
+
+  async windowsIndexStatus(engine, instance) {
+    if (engine.helper) {
+      try {
+        const probe = await this.queryWindowsHelper(engine, instance);
+        if (typeof probe?.loaded === 'boolean') {
+          return { connected: probe.connected, loaded: probe.loaded, timedOut: probe.timedOut,
+            indexedFields: { size: probe.size, modified: probe.modified } };
+        }
+      } catch (error) {
+        if (this.closed || error.code === 'INDEX_QUERY_TIMEOUT') return { connected: false, timedOut: true };
+        // The CLI can still work when the native helper is unavailable.
+      }
+    }
+    const result = await this.windowsResultCount(engine, instance);
+    return { ...result, loaded: result.connected && result.count > 0 };
   }
 
   async isManagedServiceInstalled() {
@@ -509,7 +583,8 @@ class FileSearchService {
 
   async getWindowsStatus(options = {}) {
     const now = Date.now();
-    if (!options.force && this.lastWindowsStatus && now - this.lastWindowsStatusAt < 1200) return this.lastWindowsStatus;
+    const freshness = this.lastWindowsStatus?.ready ? 30000 : 1200;
+    if (!options.force && this.lastWindowsStatus && now - this.lastWindowsStatusAt < freshness) return this.lastWindowsStatus;
     if (!this.windowsStatusFlight) {
       this.windowsStatusFlight = this.probeWindowsStatus().finally(() => { this.windowsStatusFlight = null; });
     }
@@ -524,22 +599,35 @@ class FileSearchService {
       return { platform: 'win32', engine: 'everything', status: 'error', ready: false, message: error.message };
     }
 
+    let loadingExternal = false;
     if (this.activeWindowsInstance !== EVERYTHING_INSTANCE) {
-      const existing = await this.windowsResultCount(engine, '');
-      if (existing.connected && existing.count > 0) {
+      const existing = await this.windowsIndexStatus(engine, '');
+      loadingExternal = existing.connected && !existing.loaded;
+      if (existing.loaded) {
         this.connectionFailures = 0;
         this.activeWindowsInstance = '';
         this.lastWindowsStatus = {
           platform: 'win32', engine: 'everything', status: 'ready', ready: true,
-          managed: false, indexedItems: existing.count, message: '已连接本机文件索引',
+          managed: false, indexedItems: existing.count, indexedFields: existing.indexedFields, message: '已连接本机文件索引',
         };
         this.lastWindowsStatusAt = Date.now();
         return this.lastWindowsStatus;
       }
     }
 
-    const serviceInstalled = await this.isManagedServiceInstalled();
-    if (!serviceInstalled) {
+    // A live per-user client can answer directly. Only ask the service
+    // manager about installation if that client is actually missing.
+    let managed = await this.windowsIndexStatus(engine, EVERYTHING_INSTANCE);
+    if (loadingExternal && !managed.connected) {
+      // A user's separate Everything instance may need time to read its DB
+      // after login. Do not offer installation or start a second client then.
+      this.activeWindowsInstance = '';
+      this.lastWindowsStatusAt = Date.now();
+      this.lastWindowsStatus = { platform: 'win32', engine: 'everything', status: 'indexing', ready: false,
+        managed: false, message: '正在加载本机索引，完成后将自动继续搜索。' };
+      return this.lastWindowsStatus;
+    }
+    if (!managed.connected && !managed.timedOut && !(await this.isManagedServiceInstalled())) {
       this.lastWindowsStatus = {
         platform: 'win32', engine: 'everything', status: 'needs-initialization', ready: false,
         managed: true, indexedItems: 0, message: '首次使用需要初始化极速文件索引',
@@ -549,13 +637,12 @@ class FileSearchService {
     }
 
     this.activeWindowsInstance = EVERYTHING_INSTANCE;
-    let managed = await this.windowsResultCount(engine, EVERYTHING_INSTANCE);
     // A registered service alone does not accept queries. The per-user IPC
     // client can disappear while the desktop app and service are still alive.
     if (!managed.connected && !managed.timedOut && !this.managedClient && !this.closed) {
       this.startManagedClient(engine);
       await new Promise((resolve) => setTimeout(resolve, 250));
-      managed = await this.windowsResultCount(engine, EVERYTHING_INSTANCE);
+      managed = await this.windowsIndexStatus(engine, EVERYTHING_INSTANCE);
     }
     // A large index can take minutes to load. A live client with a slow
     // query is different from a client that repeatedly fails to start.
@@ -566,10 +653,10 @@ class FileSearchService {
       return { platform: 'win32', engine: 'everything', status: 'error', ready: false, managed: true,
         message: '文件索引进程未能启动。请检查玄念搜索组件是否可用，然后重试。' };
     }
-    this.lastWindowsStatus = managed.connected && managed.count > 0
+    this.lastWindowsStatus = managed.loaded
       ? {
           platform: 'win32', engine: 'everything', status: 'ready', ready: true,
-          managed: true, indexedItems: managed.count, message: '全盘索引已就绪',
+          managed: true, indexedItems: managed.count, indexedFields: managed.indexedFields, message: '全盘索引已就绪',
         }
       : {
           platform: 'win32', engine: 'everything', status: 'indexing', ready: false,
@@ -656,17 +743,18 @@ class FileSearchService {
     const canceled = () => ({ platform: 'win32', engine: 'everything', status: 'canceled', ready: true,
       query, results: [], truncated: false, elapsedMs: Date.now() - startedAt });
     const status = this.lastWindowsStatus?.ready
-      ? this.lastWindowsStatus
+      ? await this.getWindowsStatus()
       : await this.getWindowsStatus({ force: true });
     if (generation !== this.queryGeneration) return canceled();
     if (!status.ready) return { ...status, query, results: [], truncated: false, elapsedMs: 0 };
-    const engine = this.ensureWindowsEngineFiles();
+    const engine = this.windowsEngine || this.ensureWindowsEngineFiles();
     const instance = this.activeWindowsInstance ?? EVERYTHING_INSTANCE;
     try {
       const payload = await this.queryWindowsHelper(engine, instance, query, options, generation);
       if (generation !== this.queryGeneration) {
         return { platform: 'win32', engine: 'everything', status: 'canceled', ready: true, query, results: [], truncated: false, elapsedMs: Date.now() - startedAt };
       }
+      this.lastWindowsStatusAt = Date.now();
       const results = Array.isArray(payload.results) ? payload.results.slice(0, options.limit).map(addFileType) : [];
       return {
         platform: 'win32', engine: 'everything', status: 'ready', ready: true, query, results,
@@ -675,6 +763,14 @@ class FileSearchService {
       };
     } catch (error) {
       if (generation !== this.queryGeneration) return canceled();
+      // Both transports use the same index. Reissuing a timed-out query via
+      // es and probing/retrying it again used to block newer input for seconds.
+      if (error.code === 'INDEX_QUERY_TIMEOUT') {
+        this.lastWindowsStatus = null;
+        return { platform: 'win32', engine: 'everything', status: 'error', ready: false, query, results: [],
+          truncated: false, elapsedMs: Date.now() - startedAt, message: '文件索引响应超时，请稍后重试或缩小搜索范围' };
+      }
+      if (error.code === 'ENOENT') this.windowsEngine = null;
       if (!retried && error.message === '文件索引进程未运行') {
         this.lastWindowsStatus = null;
         this.activeWindowsInstance = null;
@@ -685,17 +781,18 @@ class FileSearchService {
     const args = this.windowsArgs(instance, [
       '-timeout', '5000',
       '-n', String(options.limit),
-      '-csv', '-utf8-bom',
-      '-name', '-path-column', '-size', '-dm', '-attributes',
+      '-name', '-path-column', '-size', '-dm',
       '-date-format', '1', '-size-format', '1', '-no-digit-grouping',
       '-sort', `${sortNames[options.sort]}-${options.direction === 'desc' ? 'descending' : 'ascending'}`,
     ]);
     if (options.type === 'file') args.push('/a-d');
     if (options.type === 'folder') args.push('/ad');
     const fileTypeSearchTerm = fileSearchTermForType(options.type);
-    args.push(fileTypeSearchTerm ? `${fileTypeSearchTerm} ${query}` : query);
-    const result = await runCapture(engine.es, args, {
-      timeout: 8000,
+    // es treats a single quoted "ext:... keyword" argument as a literal.
+    if (fileTypeSearchTerm) args.push(fileTypeSearchTerm);
+    args.push(/^[-/]/.test(query) ? `<${query}>` : query);
+    const result = await captureEverythingCsv(engine.es, args, {
+      timeout: 8000, canceled: () => generation !== this.queryGeneration,
       onChild: (child) => { this.activeQuery = child; },
     });
     if (generation !== this.queryGeneration) {
@@ -705,7 +802,7 @@ class FileSearchService {
     if (result.code !== 0 && result.code !== 9) {
       this.lastWindowsStatus = null;
       this.activeWindowsInstance = null;
-      if (!retried && (result.code === 8 || result.timedOut)) {
+      if (!retried && result.code === 8 && !result.timedOut) {
         return this.searchWindows(query, options, generation, true);
       }
       return {
@@ -714,7 +811,8 @@ class FileSearchService {
         message: result.timedOut ? '搜索超时，请缩小关键词范围' : '文件索引暂时不可用，请稍后重试',
       };
     }
-    const results = parseEverythingCsv(result.stdout).slice(0, options.limit);
+    this.lastWindowsStatusAt = Date.now();
+    const results = parseEverythingCsv(result.stdout, options.type).slice(0, options.limit);
     return {
       platform: 'win32', engine: 'everything', status: 'ready', ready: true, query, results,
       truncated: results.length >= options.limit, elapsedMs: Date.now() - startedAt,

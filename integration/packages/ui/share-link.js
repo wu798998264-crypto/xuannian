@@ -12,8 +12,18 @@ const providers=[
  ['ilanzou','蓝奏优享',h=>/^(?:[\w-]+\.)?ilanzou\.(?:com|net|org|cn)$/.test(h),/^\/s\/([\w-]+)/],
  ['lanzou','蓝奏云',h=>/^(?:[\w-]+\.)?(?:lanzou[a-z0-9-]*|lan[zs]o[ux])\.(?:com|net|org|cn)$/.test(h),/^\/([a-z0-9]+)/i],
 ];
+export function extractMediaUrl(text){
+ const raw=String(text||'').match(/https?:\/\/[^\s<>"'“”‘’【】《》]+/i)?.[0]?.replace(/[。，,；;）)\]】}"'、！？…]+$/u,'');
+ if(!raw)return '';
+ // Some clipboard clients drop the space between a Douyin link and the
+ // Chinese share instructions. Do not rewrite unrelated signed query strings.
+ const short=/^(https?:\/\/v\.douyin\.com\/[\w-]{3,80}\/?)(?=[，。；、！？）】]|复制|打开|长按|点击)/iu.exec(raw);
+ if(short)return short[1];
+ const video=/^(https?:\/\/(?:www\.)?(?:ies)?douyin\.com\/(?:share\/)?(?:video|note|slides)\/\d{10,24}\/?)(?=[，。；、！？）】]|复制|打开|长按|点击)/iu.exec(raw);
+ return video?.[1]||raw;
+}
 export function inspectShareLink(text){
- const raw=String(text||'').match(/https?:\/\/[^\s<>"']+/i)?.[0]?.replace(/[。，,；;）)\]】}"'、！？…]+$/u,'');
+ const raw=extractMediaUrl(text);
  if(!raw)return null;let url;try{url=new URL(raw);}catch{return null;}
  if(url.username||url.password)return null;
  for(const [platform,label,host,path] of providers){

@@ -15,12 +15,17 @@ exports.install=function({app,ipcMain,parserModule,shareModule,runtimeModule,med
  handle('inspect',async b=>({share:share.inspectShareLink(b.source)}));
  handle('account',async b=>{if(b.action==='status')return accountStatus();if(b.action==='close'){const status=await accountStatus();closeLogin();return status;}const bounds=b.bounds;if(!bounds||!['x','y','width','height'].every(k=>Number.isFinite(bounds[k])))throw Error('登录区域无效');const [width,height]=owner().getContentSize(),x=Math.max(0,Math.round(bounds.x)),y=Math.max(0,Math.round(bounds.y));if(x>=width||y>=height||bounds.width<=0||bounds.height<=0)throw Error('登录区域不可见');if(!loginView){loginView=new electron.WebContentsView({webPreferences:{partition:'persist:xuannian-yunx-baidu',contextIsolation:true,sandbox:true,nodeIntegration:false}});if(loginOwner!==owner()){loginOwner=owner();loginOwner.on('resize',closeLogin);loginOwner.once('closed',closeLogin);}owner().contentView.addChildView(loginView);const guard=(event,url)=>{if(!baiduPage(url))event.preventDefault();};loginView.webContents.on('will-navigate',guard);loginView.webContents.on('will-redirect',guard);loginView.webContents.setWindowOpenHandler(({url})=>{if(baiduPage(url))void loginView?.webContents.loadURL(url).catch(()=>{});return {action:'deny'};});await loginView.webContents.loadURL('https://pan.baidu.com/');}loginView?.setBounds({x,y,width:Math.min(width-x,Math.max(1,Math.round(bounds.width))),height:Math.min(height-y,Math.max(1,Math.round(bounds.height)))});return {opened:!!loginView};});
  handle('parse',async b=>{
-  closeLogin();stopJob();job={id:'video-'+randomUUID(),startedAt:Date.now(),message:'正在解析',outputs:new Map()};const current=job;
+  closeLogin();stopJob();job={id:'video-'+randomUUID(),parseToken:b.parseToken,startedAt:Date.now(),message:'正在解析',outputs:new Map()};const current=job;
   const parsed=await parser.parse({jobId:current.id,sourceText:String(b.source||''),accessCode:b.accessCode,onProgress:p=>Object.assign(current,p)});
   if(job!==current)throw Error('已切换解析链接');current.parsed=parsed;current.parseMs=Date.now()-current.startedAt;current.message='解析完成';
   return {jobId:current.id,parsed,parseMs:current.parseMs};
  });
- handle('status',async b=>{if(!job||job.id!==b.jobId)return {};return {message:job.message,bytes:job.bytes||0,total:job.total||0,busy:!!job.busy};});
+ handle('status',async b=>{
+  if(!job)return {};
+  if(!b.jobId&&b.parseToken&&b.parseToken===job.parseToken&&!job.parsed)return {message:job.message,busy:true};
+  if(job.id!==b.jobId)return {};
+  return {message:job.message,bytes:job.bytes||0,total:job.total||0,busy:!!job.busy};
+ });
  function stopJob(){
   if(!job)return;
   const current=job;job=null;
@@ -48,7 +53,7 @@ exports.install=function({app,ipcMain,parserModule,shareModule,runtimeModule,med
   const {current,option}=getSelection(b);
   current.frame?.abort();
   const cached=current.outputs.get(option.id);
-  if(cached)return {kind:option.kind,url:pathToFileURL(cached.path).href,name:cached.name,size:cached.size};
+  if(cached)return {kind:option.kind,url:pathToFileURL(cached.path).href,name:cached.name,size:cached.size,sourceNotice:cached.sourceNotice};
   const controller=new AbortController();
   current.frame=controller;
   const dir=join(app.getPath('userData'),'yunx-downloads',current.id,'frame-'+randomUUID());
@@ -106,7 +111,7 @@ exports.install=function({app,ipcMain,parserModule,shareModule,runtimeModule,med
     if(path!==out.path)await fs.copyFile(out.path,path);
     signal.throwIfAborted();
     current.message='预览已就绪';
-    return {url:pathToFileURL(path).href,kind:option.kind,name:out.name,size:out.size};
+    return {url:pathToFileURL(path).href,kind:option.kind,name:out.name,size:out.size,sourceNotice:out.sourceNotice};
    }
    const saved=await publishVideoFile(out,directory(favorite,out.kind),{
     signal,onProgress:(bytes,total)=>report(fromCache?
@@ -116,7 +121,7 @@ exports.install=function({app,ipcMain,parserModule,shareModule,runtimeModule,med
    await completed({...saved,id:task.id,favorite,kind:out.kind,fromCache,videoJobId:current.id});
    task.finish();
    current.message=(favorite?'已收藏：':'已下载：')+saved.name;
-   return {...saved,kind:out.kind,fromCache,url:pathToFileURL(saved.path).href};
+   return {...saved,kind:out.kind,fromCache,sourceNotice:out.sourceNotice,url:pathToFileURL(saved.path).href};
   }catch(error){
    task?.fail(signal.aborted||job!==current);
    if(error.code==='ENOENT'||/暂存文件/.test(error.message)){

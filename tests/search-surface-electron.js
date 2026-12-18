@@ -48,7 +48,8 @@ proto.search = async function(query, options) {
 };
 const windows = require(path.join(bundle,'src/application-window'));
 const create = windows.createApplicationWindow;
-windows.createApplicationWindow = opts => create({...opts, show:false, opacity:0, focusable:false, skipTaskbar:true});
+windows.createApplicationWindow = opts => create({...opts, show:false, opacity:0, focusable:false, skipTaskbar:true,
+  webPreferences:{...opts.webPreferences,backgroundThrottling:false}});
 const errors = [];
 app.on('browser-window-created', (_,win) => {
   win.setOpacity(0);win.setIgnoreMouseEvents(true);win.setFocusable(false);win.setSkipTaskbar(true);
@@ -159,6 +160,87 @@ async function verify() {
     assert(!requests.includes('返回后搜索'));
     await run(()=>switchView('search',{skipCoach:true}));await waitResults('返回后搜索');
     console.log('SEARCH_RACE_OK waiting for index, rapid input, stale responses, clear, leave and return');
+    const checks=await run(async()=>{
+      const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+      const input=document.querySelector('#fileSearchInput'),s=state.fileSearch;
+      const type=value=>{
+        input.value=value;
+        input.dispatchEvent(new InputEvent('input',{inputType:'insertFromPaste',bubbles:true}));
+      };
+      const settle=async()=>{
+        for(let i=0;i<100;i++){
+          if(s.engineStatus==='ready')return;
+          await wait(10);
+        }
+        throw Error('Preview never settled');
+      };
+      const sample=name=>({name,kind:'file',path:'D:/'+name,size:10,modifiedAt:1});
+      const words=[],copied=[];
+      let files=['明月.txt','明天.txt','明月照山.txt'];
+      api.searchFiles=async(q,options)=>{
+        words.push([q,options.type]);
+        await wait(55);
+        const rows=options.type==='folder'?[]:files.filter(v=>v.includes(q)).map(sample);
+        return {status:'ready',ready:true,results:rows,elapsedMs:50};
+      };
+      api.copyFileToClipboard=async path=>{copied.push(path);return true;};
+      type('明');
+      input.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
+      input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+      await settle();
+      const once=words.length===1;
+      type('明月');
+      const narrow=s.engineStatus==='searching'&&s.results.length===2&&s.results.every(x=>x.name.includes('明月'))
+        &&document.querySelectorAll('.file-row').length===2;
+      const oldRow=document.querySelector('.file-row');
+      await settle();
+      const stable=oldRow===document.querySelector('.file-row');
+      type('明');
+      const back=s.results.length===3;
+      selectFileSearchResult(1);
+      document.querySelector('.file-row[data-file-index="1"]').click();
+      files=['明天.txt','明月照山.txt'];
+      await settle();await wait(240);
+      const refreshed=s.results.length===2&&s.results[0].name==='明天.txt'&&s.selectedIndex===0
+        &&copied.length===1&&copied[0]==='D:/明天.txt';
+      const documents=previewFileResults({...s,type:'document'},'明');
+      const sortPreview=previewFileResults({...s,sort:'name',direction:'desc'},'明');
+      const typed=documents.length===2&&documents.every(item=>item.name.endsWith('.txt'))
+        &&previewFileResults({...s,type:'image'},'明').length===0;
+      const sorted=sortPreview.length===2&&sortPreview[0].name==='明月照山.txt'&&s.results[0].name==='明天.txt';
+      type('明*');
+      const syntax=s.results.length===0;
+      await settle();
+      type('明');
+      await settle();
+      document.querySelector('[data-file-type="folder"]').click();
+      const separate=s.results.length===0;
+      await settle();
+      const folder=s.results.length===0&&words.at(-1)[1]==='folder';
+      document.querySelector('[data-file-type="all"]').click();
+      await settle();
+      await switchView('clipboard',{skipCoach:true});
+      await switchView('search',{skipCoach:true});
+      await settle();
+      const revisit=s.query==='明'&&s.results.length===2&&document.querySelectorAll('#fileResultList .file-row').length===2
+        &&!document.querySelector('#fileResultList .file-search-spinner');
+      await switchView('clipboard',{skipCoach:true});
+      await switchView('search',{skipCoach:true});
+      const retained=s.engineStatus==='checking'&&document.querySelectorAll('#fileResultList .file-row').length===2;
+      type('新词');
+      const cleared=s.engineStatus==='checking'&&!s.results.length&&!document.querySelector('#fileResultList .file-row');
+      await settle();
+      const changedWhileChecking=retained&&cleared&&s.query==='新词'&&!s.results.length&&words.at(-1)[0]==='新词';
+      const key=fileSearchKey(s,'明');
+      recentFileSearches.get(key).at-=31000;
+      const beforeExpiry=previewFileResults(s,'明');
+      const expired=!recentFileSearches.has(key)&&beforeExpiry.length<3;
+      for(let n=0;n<25;n++)rememberFileResults({...s,query:'测试'+n,results:[sample('测试'+n)]});
+      const bounded=recentFileSearches.size<=16;
+      return {once,narrow,stable,back,refreshed,typed,sorted,syntax,separate,folder,revisit,changedWhileChecking,expired,bounded};
+    });
+    assert(Object.values(checks).every(Boolean),JSON.stringify(checks));
+    console.log('SEARCH_PREVIEW_OK',checks);
   }
   assert.deepEqual(errors,[]);
 }

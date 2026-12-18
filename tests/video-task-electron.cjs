@@ -156,7 +156,34 @@ async function run(){
     }
     return latest;
   };
-  await parse('山川行旅');
+  await ui(async url=>{
+    const input=document.querySelector('#mediaVideoInput');
+    window.probeCalls={inspect:0,parse:0,stop:0};
+    for(const [key,name] of [['inspect','yunxInspect'],['parse','yunxParse'],['stop','yunxStop']]){
+      const old=api[name];
+      api[name]=async body=>{
+        window.probeCalls[key]++;
+        const value=await old(body);
+        if(key==='parse'&&window.probeCalls.parse===1)await new Promise(r=>setTimeout(r,160));
+        return value;
+      };
+    }
+    input.value=url;
+    input.dispatchEvent(new InputEvent('input',{inputType:'insertFromPaste',bubbles:true}));
+    input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+    input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  },'http://127.0.0.1:'+server.address().port+'/山川行旅.mp4');
+  const navigate=()=>ui(async()=>{
+    await switchView('clipboard',{skipCoach:true});
+    await switchView('media',{skipCoach:true});
+    setMediaKind('video',{showPortal:true});
+  });
+  await until(()=>ui(()=>window.probeCalls.parse===1),'one parse started');
+  await navigate();
+  await until(()=>ui(()=>!!document.querySelector('.yunx-play-preview img')?.naturalWidth&&document.querySelector('.yunx-panel progress').hidden),'one poster');
+  await navigate();
+  assert.deepEqual(await ui(()=>window.probeCalls),{inspect:1,parse:1,stop:0});
+  console.log('PARSE_REENTRY_OK duplicate Enter and returning to media kept a single live request');
   assert.equal(requests.filter(r=>!r.range).length,0);assert.equal(events.length,0);
   const sampled=requests.reduce((n,r)=>n+r.sent,0);
   assert(sampled<=512*1024+1&&sampled<sample.length/2);
@@ -170,6 +197,8 @@ async function run(){
   assert.match(mid.count,/^\d+%$/);assert.match(mid.detail,/正在下载.+\//);
   await shot('ongoing','#mediaView');await shot('drawer','#mediaDownloadPopover');
   await click('#mediaDownloadClose');await shot('page','#mediaView');
+  await navigate();
+  assert.deepEqual(await ui(()=>window.probeCalls),{inspect:1,parse:1,stop:0},'navigating must not cancel a transfer');
   const first=await finished(0);
   assert(first.some(e=>e.phase==='verifying')&&first.some(e=>e.phase==='finalizing'));
   const bytes=first.filter(e=>e.phase==='transfer').map(e=>e.receivedBytes);
@@ -194,6 +223,10 @@ async function run(){
   await parse('broken');
   start=events.length;
   await click('[data-yunx-download]');const broken=await finished(start,'error');assert(!broken.some(e=>e.status==='completed'));
+  assert(await ui(()=>!document.querySelector('[data-yunx-retry]').hidden));
+  const parsedBefore=await ui(()=>window.probeCalls.parse);
+  await click('[data-yunx-retry]');
+  await until(()=>ui(n=>window.probeCalls.parse===n+1&&!!document.querySelector('.yunx-play-preview'),parsedBefore),'refresh failed transfer URL');
   await parse('cancel');
   start=events.length;
   await click('[data-yunx-download]');await until(()=>events.slice(start).some(e=>e.receivedBytes>0),'started');

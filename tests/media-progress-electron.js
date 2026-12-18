@@ -87,7 +87,9 @@ async function run() {
   for (const [width,height] of [[1280,820],[620,560],[1280,560]]) {
     console.log(`checking media progress at ${width}x${height}`);
     window.setSize(width,height);
-    await evaluate(`void (window.parsePromise=parseMediaVideo())`);
+    // Each layout starts an independent parse. A second Enter on the same
+    // completed URL intentionally keeps the previous result.
+    await evaluate(`document.querySelector('#mediaVideoInput').value='https://example.com/video-${width}-${height}';void (window.parsePromise=parseMediaVideo())`);
     await waitFor('typeof window.pending.parse===\'function\'');
     layouts.push({size:[width,height],stage:'parse',...await geometry('parse',false)});
     await new Promise(resolve => setTimeout(resolve, 120));

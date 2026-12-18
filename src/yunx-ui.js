@@ -18,6 +18,7 @@
  `;document.head.append(style);
  const $=s=>panel.querySelector(s),code=$('.yunx-code'),secret=code.querySelector('input'),message=$('[data-yunx-status]'),options=$('[data-yunx-options]'),stop=$('[data-yunx-stop]'),retry=$('[data-yunx-retry]'),preview=$('[data-yunx-preview]'),selection=$('[data-yunx-selection]'),actions=$('[data-yunx-actions]');
  let timer,progressTimer,revision=0,current=null,inspected=null,busy=false,sampling=false,operation=0,previewKey='';
+ let inputSource=null,inspection=null;
  const progress=$('progress');
  const showProgress=()=>{progress.hidden=false;progress.removeAttribute('value');progress.removeAttribute('max');};
  const hideProgress=()=>{clearInterval(progressTimer);progressTimer=null;progress.hidden=true;progress.removeAttribute('value');progress.removeAttribute('max');};
@@ -45,6 +46,13 @@
  }
  function showPlaySurface(poster){
   clearPreview();preview.hidden=false;$('[data-yunx-empty]').hidden=true;
+  const item=selected();
+  if(item?.shareFallback)$('[data-yunx-quality]').textContent='优先作品页 · 备用分享版可能含水印';
+  if(item?.durationMs>0){
+   const duration=$('[data-yunx-duration]'),seconds=Math.floor(item.durationMs/1000);
+   duration.hidden=false;
+   duration.textContent=(seconds>=3600?Math.floor(seconds/3600)+':':'')+String(Math.floor(seconds/60)%60).padStart(seconds>=3600?2:1,'0')+':'+String(seconds%60).padStart(2,'0');
+  }
   const button=document.createElement('button');
   button.type='button';button.className='yunx-play-preview';button.setAttribute('aria-label','播放预览');
   if(poster){
@@ -83,7 +91,7 @@
  async function run(action,id=selection.value,favorite=false,lightweight=false){
   if((busy&&!sampling)||!current)return;
   const token=revision,op=++operation,jobId=current.jobId;
-  hideProgress();busy=true;sampling=lightweight;pushedTask='';sync();
+  hideProgress();busy=true;sampling=lightweight;pushedTask='';retry.hidden=true;sync();
   try{
    const allowTemporaryTransfer=$('[data-yunx-transfer]')?.checked===true;
    if(action!=='browse'&&current.parsed.requiresAccount&&!allowTemporaryTransfer)throw Error('请先勾选允许本次临时转存；已有登录记录可直接使用');
@@ -103,24 +111,84 @@
    else if(action==='preview'){
     if(result.deferred)showPlaySurface(result.poster);
     else showPlayer(result,!lightweight);
-    message.textContent='预览已就绪';
+    message.textContent=result.sourceNotice||'预览已就绪';
    }else{
     if(result.url&&result.kind===selected()?.kind&&preview.querySelector('.yunx-play-preview'))showPlayer(result);
-    message.textContent=(favorite?'已收藏：':result.fromCache?'已保存：':'已下载：')+result.name;
+    message.textContent=(result.sourceNotice?result.sourceNotice+' · ':'')+(favorite?'已收藏：':result.fromCache?'已保存：':'已下载：')+result.name;
    }
-  }catch(e){if(token===revision&&op===operation)message.textContent=e.message;}
+  }catch(e){
+   if(token===revision&&op===operation){
+    message.textContent=e.message;
+    if(!lightweight&&!current?.parsed?.platform)retry.hidden=false;
+   }
+  }
   finally{if(op===operation){hideProgress();busy=false;sampling=false;if(token===revision){stop.hidden=true;sync();preparePreview();}}}
  }
  function reset(){operation++;hideProgress();busy=false;sampling=false;previewKey='';current=null;options.replaceChildren();selection.replaceChildren();actions.hidden=true;$('[data-yunx-meta]').hidden=true;$('.yunx-status').hidden=false;$('[data-yunx-title]').textContent='';$('[data-yunx-output]').value='video';clearPreview();retry.hidden=true;stop.hidden=true;}
- async function inspect(){const token=++revision;clearTimeout(timer);clearTimeout(state.media.videoParseTimer);reset();secret.value='';message.textContent='正在识别链接…';try{await api.yunxStop();if(token!==revision)return;const r=checked(await api.yunxInspect({source:input.value}));if(token!==revision)return;inspected=r.share;code.hidden=!inspected?.needsAccessCode;message.textContent=inspected?.needsAccessCode?'请输入网盘提取码，无需提取码可留空继续。':'粘贴完整分享链接后自动解析';if(!inspected?.needsAccessCode&&/https?:\/\//i.test(input.value))timer=setTimeout(()=>void parse(),400);}catch(e){if(token===revision){message.textContent=e.message;retry.hidden=false;}}}
- async function parse(allowEmptyCode=false){
-  clearTimeout(timer);clearTimeout(state.media.videoParseTimer);const token=++revision;reset();const op=operation;busy=true;showProgress();stop.hidden=false;message.textContent='正在解析…';
-  try{const info=checked(await api.yunxInspect({source:input.value}));if(token!==revision)return;inspected=info.share;code.hidden=!inspected?.needsAccessCode;if(inspected?.needsAccessCode&&!secret.value&&!allowEmptyCode){secret.focus();message.textContent='请输入提取码；无需提取码可留空点击继续';return;}
-   const result=checked(await api.yunxParse({source:input.value,...(inspected?{accessCode:inspected.accessCode||secret.value}:{})}));if(token===revision){secret.value='';render(result);}
-  }catch(e){if(token===revision){message.textContent=e.message;retry.hidden=false;}}finally{if(token===revision&&op===operation){hideProgress();busy=false;stop.hidden=true;sync();preparePreview();}}
+ function inspect({schedule=true,immediate=false,recheck=false}={}){
+  clearTimeout(state.media.videoParseTimer);
+  const source=input.value.trim();
+  // Navigating away and back must not tear down a parse, preview or transfer.
+  if(source===inputSource&&!recheck)return inspection;
+  const stopPrevious=!!current||busy;
+  const token=++revision;
+  clearTimeout(timer);
+  inputSource=source;inspected=null;
+  closeLogin();reset();secret.value='';code.hidden=true;
+  const linked=/https?:\/\/[^\s]+/i.test(source);
+  message.textContent=linked?'正在识别链接…':'粘贴完整分享链接后自动解析';
+  inspection=(async()=>{
+   try{
+    if(stopPrevious)await api.yunxStop();
+    if(token!==revision||!linked)return false;
+    const r=checked(await api.yunxInspect({source}));
+    if(token!==revision)return false;
+    inspected=r.share;code.hidden=!inspected?.needsAccessCode;
+    if(inspected?.needsAccessCode)message.textContent='请输入网盘提取码，无需提取码可留空继续。';
+    else if(schedule)timer=setTimeout(()=>{if(token===revision)void parse();},immediate?0:180);
+    return true;
+   }catch(e){
+    if(token===revision){message.textContent=e.message;retry.hidden=false;}
+    return false;
+   }
+  })();
+  return inspection;
  }
- updateMediaVideoProvider=()=>{void inspect();};parseMediaVideo=()=>parse();
- const clearOriginal=clearMediaLaunchInput;clearMediaLaunchInput=async(kind='video')=>{await clearOriginal(kind);if(kind!=='audio')await inspect();};
+ async function parse(allowEmptyCode=false){
+  const source=input.value.trim();
+  if(source===inputSource&&(busy||(current&&retry.hidden)))return;
+  if(!source){message.textContent='请粘贴视频或网盘分享链接';return;}
+  const ready=await inspect({schedule:false,recheck:!retry.hidden&&(!inspected||!!current)});
+  if(source!==inputSource||source!==input.value.trim()||busy||current)return;
+  clearTimeout(timer);clearTimeout(state.media.videoParseTimer);
+  if(!ready){
+   if(retry.hidden)message.textContent='请粘贴有效的视频或网盘分享链接';
+   return;
+  }
+  if(inspected?.needsAccessCode&&!secret.value&&!allowEmptyCode){
+   secret.focus();message.textContent='请输入提取码，无需提取码可留空点击继续';return;
+  }
+  const token=++revision;reset();const op=operation;
+  busy=true;showProgress();stop.hidden=false;message.textContent='正在解析…';
+  progressTimer=setInterval(()=>void api.yunxStatus({parseToken:token}).then(r=>{
+   if(token===revision&&op===operation&&busy&&r.ok&&r.message)message.textContent=r.message;
+  }).catch(()=>{}),350);
+  try{
+   const result=checked(await api.yunxParse({source,parseToken:token,...(inspected?{accessCode:inspected.accessCode||secret.value}:{})}));
+   if(token===revision){secret.value='';render(result);}
+  }catch(e){if(token===revision){message.textContent=e.message;retry.hidden=false;}}
+  finally{if(token===revision&&op===operation){hideProgress();busy=false;stop.hidden=true;sync();preparePreview();}}
+ }
+ updateMediaVideoProvider=({autoParse=false,immediate=false}={})=>{void inspect({immediate,recheck:autoParse&&!retry.hidden});};
+ parseMediaVideo=()=>parse();
+ const clearOriginal=clearMediaLaunchInput;
+ clearMediaLaunchInput=async(kind='video')=>{
+  // clearOriginal empties the input synchronously and then resets the legacy
+  // portal. Cancel our request immediately instead of awaiting that other IPC.
+  const clearing=clearOriginal(kind);
+  if(kind!=='audio')await inspect();
+  await clearing;
+ };
  code.querySelector('button').onclick=()=>void parse(true);secret.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();void parse(true);}};retry.onclick=()=>void parse();
  selection.onchange=()=>{clearPreview();if(selected()?.kind!=='video')$('[data-yunx-output]').value='video';sync();preparePreview();};$('[data-yunx-output]').onchange=sync;$('[data-yunx-download]').onclick=()=>void run('download');$('[data-yunx-favorite]').onclick=()=>void run('download',selection.value,true);
  stop.onclick=async()=>{const token=++revision;clearTimeout(timer);reset();await api.yunxStop();if(token!==revision)return;stop.hidden=true;retry.hidden=!input.value.trim();message.textContent='已停止';};
