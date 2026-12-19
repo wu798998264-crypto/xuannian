@@ -98,6 +98,25 @@ async function checkPublication(){
   assert.notEqual(one.path,two.path);
   assert.equal(fs.readFileSync(existing,'utf8'),'keep');
   for(const file of [one,two])assert.equal(sha(fs.readFileSync(file.path)),source.sha256);
+  assert.deepEqual([one.name,two.name].sort(),['(1) '+name,'(2) '+name]);
+  if(process.platform==='win32'){
+    const nativeDir=root.endsWith('.asar')?path.dirname(root):path.join(root,'src');
+    const hasMove=fs.existsSync(path.join(nativeDir,'native','XuanNianMediaMove.exe'));
+    if(root.endsWith('.asar'))assert(hasMove,'Windows installer must include the rename helper');
+    const ops=require('node:fs/promises'),link=ops.link,copy=ops.copyFile;
+    let renamed;
+    try{
+      ops.link=async()=>assert.fail('A hard link would leave a stale Everything entry');
+      if(hasMove)ops.copyFile=async()=>assert.fail('The native helper must move without copying twice');
+      renamed=await save({...source,name:'临时 🎞️ & 影片 (样例).mp4'});
+      assert.equal(sha(fs.readFileSync(renamed.path)),source.sha256);
+      await assert.rejects(save({...source,name:'bad:stream.mp4'}),/文件名/);
+    }finally{
+      ops.link=link;ops.copyFile=copy;
+    }
+    fs.unlinkSync(renamed.path);
+    console.log('WINDOWS_PUBLISH_OK',hasMove?'exclusive rename':'exclusive copy fallback');
+  }
   await assert.rejects(save({...source,sha256:'0'.repeat(64)}),/校验失败/);
   await assert.rejects(save({...source,size:source.size-1}),/大小发生变化/);
   const stop=new AbortController();

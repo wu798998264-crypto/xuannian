@@ -10,6 +10,11 @@ const builderTargets = requestedTargets.includes('nsis')
   : requestedTargets;
 const nativeHelpers = [
   {
+    source: path.join(projectDir, 'src', 'native', 'XuanNianMediaMove.cs'),
+    output: path.join(projectDir, 'src', 'native', 'XuanNianMediaMove.exe'),
+    references: [],
+  },
+  {
     source: path.join(projectDir, 'src', 'native', 'XuanNianUpgrade.cs'),
     output: path.join(projectDir, 'src', 'native', 'XuanNianUpgrade.exe'),
     references: ['System.Web.Extensions.dll'],

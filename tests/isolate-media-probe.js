@@ -20,10 +20,17 @@ module.exports = function isolateMediaProbe(root, bundle = path.resolve(__dirnam
   clipboard.readText = clipboard.readHTML = () => '';
   clipboard.readImage = () => nativeImage.createEmpty();
 
+  const moveExecutable = path.join(bundle.endsWith('.asar') ? path.dirname(bundle) : path.join(bundle, 'src'),
+    'native', 'XuanNianMediaMove.exe');
   for (const method of ['execFile', 'execFileSync', 'spawn', 'spawnSync']) {
     const original = child[method];
     child[method] = (binary, ...args) => {
       if (/^ff(?:mpeg|probe)(?:\.exe)?$/i.test(path.basename(binary))) return original(binary, ...args);
+      if (method === 'execFile' && process.platform === 'win32' && path.resolve(binary) === moveExecutable) {
+        const [part] = args[0];
+        const rootPrefix = path.toNamespacedPath(path.resolve(root)) + path.sep;
+        if (part.startsWith(rootPrefix) && path.normalize(part) === part) return original(binary, ...args);
+      }
       const error = new Error('Native host integration disabled in media probe');
       if (method !== 'execFile') throw error;
       const callback = args.at(-1);
