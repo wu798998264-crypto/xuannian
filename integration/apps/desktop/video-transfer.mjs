@@ -9,6 +9,7 @@ import {createHash} from 'node:crypto';
 import {createReadStream} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {request as proxyRequest,ProxyAgent} from 'undici';
+import {requestViaProxy,virtualAddress} from './media-route.mjs';
 
 const fail=(message,code='VIDEO_TRANSFER_FAILED')=>Object.assign(Error(message),{code});
 export function publicAddress(address){
@@ -21,39 +22,36 @@ export function remoteUrl(value,{allowTestLoopback=false}={}){
  if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.href.length>8192)throw fail('不支持此下载地址');
  const host=u.hostname.replace(/^\[|\]$/g,'');if(!allowTestLoopback&&(host==='localhost'||host.endsWith('.localhost')||host.endsWith('.local')||isIP(host)&&!publicAddress(host)))throw fail('下载地址不可指向本机或内网');return u;
 }
-async function mediaProxy(target,retry){
- const configured=(target.protocol==='https:'&&(process.env.https_proxy||process.env.HTTPS_PROXY))||process.env.http_proxy||process.env.HTTP_PROXY;
- if(!configured)return '';
- const port=target.port||(target.protocol==='https:'?'443':'80');
- const skipped=(process.env.no_proxy||process.env.NO_PROXY||'').toLowerCase().split(/[,\s]+/).some(rule=>{
-  if(!rule||rule==='*')return !!rule;
-  const host=rule.replace(/^(?:\*?\.)/,'').replace(/:\d+$/,'');
-  if(/:\d+$/.test(rule)&&!rule.endsWith(':'+port))return false;
-  return target.hostname===host||target.hostname.endsWith('.'+host);
+async function openProxyResponse(target,requestHeaders,signal){
+ const records=await lookup(target.hostname.replace(/^\[|\]$/g,''),{all:true});
+ signal?.throwIfAborted();
+ const virtual=records.length>0&&records.every(r=>virtualAddress(r.address));
+ if(!records.length||(!virtual&&records.some(r=>!publicAddress(r.address))))throw fail('下载地址解析到本机或内网');
+ return requestViaProxy(target,{signal,virtual},async proxy=>{
+  const dispatcher=new ProxyAgent(proxy);
+  try{
+   const result=await proxyRequest(target,{method:'GET',headers:requestHeaders,signal,dispatcher,maxRedirections:0,headersTimeout:45000,bodyTimeout:45000});
+   const response=result.body;
+   response.statusCode=result.statusCode;
+   response.headers=result.headers;
+   response.once('close',()=>void dispatcher.close().catch(()=>{}));
+   return response;
+  }catch(error){await dispatcher.destroy().catch(()=>{});throw error;}
  });
- if(skipped)return '';
- const addresses=await lookup(target.hostname.replace(/^\[|\]$/g,''),{all:true});
- if(!addresses.length)return '';
- if(addresses.every(a=>/^198\.(?:18|19)\./.test(a.address)))return configured;
- // On a reset, try the user's configured HTTPS route once, only for a
- // publicly resolved target. Recheck the destination at every redirect.
- if(retry&&target.protocol==='https:'&&addresses.every(a=>publicAddress(a.address)))return configured;
- return '';
 }
-export async function openMediaResponse(url,{signal,referer='',headers={},useSystemProxy=false,allowTestLoopback=false,range='',retryProxy=false,checkTarget}={},redirects=0){
+export async function openMediaResponse(url,{signal,referer='',headers={},useSystemProxy=false,allowTestLoopback=false,range='',checkTarget}={},redirects=0){
  signal?.throwIfAborted();if(redirects>5)throw fail('下载重定向次数过多');const target=remoteUrl(url,{allowTestLoopback});
  checkTarget?.(target);
  const resolveAddress=(host,options,callback)=>{lookup(host,{all:true}).then(records=>{if(!records.length||!allowTestLoopback&&records.some(r=>!publicAddress(r.address)))throw fail('下载地址解析到本机或内网');options?.all?callback(null,records):callback(null,records[0].address,records[0].family);}).catch(callback);};
  const safeHeaders=Object.fromEntries(Object.entries(headers).filter(([k,v])=>/^(user-agent|referer|origin|cookie|authorization|accept)$/i.test(k)&&typeof v==='string'&&!/[\r\n]/.test(v)));
  const requestHeaders={'User-Agent':'Mozilla/5.0','Accept':'*/*',...(referer?{Referer:referer}:{}),...safeHeaders};
  if(range)requestHeaders.Range=range;
- const proxy=useSystemProxy&&!allowTestLoopback?await mediaProxy(target,retryProxy):'';
+ let response=useSystemProxy&&!allowTestLoopback?await openProxyResponse(target,requestHeaders,signal):null;
  signal?.throwIfAborted();
- let response;if(proxy){const dispatcher=new ProxyAgent(proxy);try{const result=await proxyRequest(target,{method:'GET',headers:requestHeaders,signal,dispatcher,maxRedirections:0,headersTimeout:45000,bodyTimeout:45000});response=result.body;response.statusCode=result.statusCode;response.headers=result.headers;response.once('close',()=>void dispatcher.close());}catch(error){await dispatcher.close();throw error;}}
- else response=await new Promise((resolve,reject)=>{const request=(target.protocol==='https:'?httpsRequest:httpRequest)(target,{method:'GET',signal,lookup:resolveAddress,headers:requestHeaders},resolve);request.once('error',reject);request.setTimeout(45000,()=>request.destroy(fail('下载连接超时')));request.end();});
+ if(!response)response=await new Promise((resolve,reject)=>{const request=(target.protocol==='https:'?httpsRequest:httpRequest)(target,{method:'GET',signal,lookup:resolveAddress,headers:requestHeaders},resolve);request.once('error',reject);request.setTimeout(45000,()=>request.destroy(fail('下载连接超时')));request.end();});
  // A reset can arrive before iteration starts or while discarding an ignored range.
  response.on('error',()=>{});
- if([301,302,303,307,308].includes(response.statusCode)){const location=response.headers.location;response.destroy();if(!location)throw fail('下载重定向缺少地址');const next=new URL(location,target);const forwarded=next.origin===target.origin?safeHeaders:Object.fromEntries(Object.entries(safeHeaders).filter(([k])=>!/^(cookie|authorization)$/i.test(k)));return openMediaResponse(next.href,{signal,referer,headers:forwarded,useSystemProxy,allowTestLoopback,range,retryProxy,checkTarget},redirects+1);}
+ if([301,302,303,307,308].includes(response.statusCode)){const location=response.headers.location;response.destroy();if(!location)throw fail('下载重定向缺少地址');const next=new URL(location,target);const forwarded=next.origin===target.origin?safeHeaders:Object.fromEntries(Object.entries(safeHeaders).filter(([k])=>!/^(cookie|authorization)$/i.test(k)));return openMediaResponse(next.href,{signal,referer,headers:forwarded,useSystemProxy,allowTestLoopback,range,checkTarget},redirects+1);}
  return response;
 }
 
@@ -109,7 +107,7 @@ export async function transferFile(url,path,options={}){
  for(let attempt=0;attempt<3;attempt++){
   let written=0;
   try{
-   return await transferOnce(url,path,{...options,retryProxy:attempt===1,onProgress:p=>{written=p.bytes;onProgress(p);}});
+   return await transferOnce(url,path,{...options,onProgress:p=>{written=p.bytes;onProgress(p);}});
   }catch(error){
    signal?.throwIfAborted();
    const transient=/ECONNRESET|ETIMEDOUT|EAI_AGAIN|UND_ERR_(SOCKET|HEADERS_TIMEOUT|CONNECT_TIMEOUT)|socket hang up|下载连接超时/i.test([error.code,error.cause?.code,error.message].join(' '));
@@ -121,8 +119,8 @@ export async function transferFile(url,path,options={}){
  }
 }
 
-async function transferOnce(url,path,{signal,onProgress=()=>{},referer='',headers={},allowPlaylist=false,allowText=false,useSystemProxy=false,allowTestLoopback=false,retryProxy=false,checkTarget,maxBytes=1024*1024*1024}={}){
- const response=await openMediaResponse(url,{signal,referer,headers,useSystemProxy,allowTestLoopback,retryProxy,checkTarget});
+async function transferOnce(url,path,{signal,onProgress=()=>{},referer='',headers={},allowPlaylist=false,allowText=false,useSystemProxy=false,allowTestLoopback=false,checkTarget,maxBytes=1024*1024*1024}={}){
+ const response=await openMediaResponse(url,{signal,referer,headers,useSystemProxy,allowTestLoopback,checkTarget});
  if(response.statusCode!==200){response.destroy();throw Object.assign(fail('下载站返回 HTTP '+response.statusCode),{status:response.statusCode});}
  const contentType=String(response.headers['content-type']||'');if(!allowPlaylist&&!allowText&&/text\/|(?:json|html|xml|mpegurl)/i.test(contentType)){response.destroy();throw fail('下载站返回网页或播放清单，没有返回完整媒体文件','VIDEO_UNEXPECTED_RESPONSE');}
  const total=Number(response.headers['content-length'])||0;if(total>maxBytes){response.destroy();throw fail('媒体超过 1 GB 下载限制');}

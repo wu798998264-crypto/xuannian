@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {setTimeout as pause} from 'node:timers/promises';
 import {lookup} from 'node:dns/promises';
 import {remoteUrl,publicAddress} from './video-transfer.mjs';
+import {mediaRoute,proxyConnectionFailure,proxyUnavailable,virtualAddress} from './media-route.mjs';
 
 const pageGate=`(()=>{const text=(document.body?.innerText||'').slice(0,12000);return /verify you are human|security verification|验证您是真人|请完成人机验证|安全验证|人机验证|人工验证|captcha|cloudflare/i.test(text)?'verification':/登录后查看|登录后继续|请先登录/.test(text)?'login':''})()`;
 const failure=(message,code)=>Object.assign(Error(message),{code});
@@ -11,7 +12,18 @@ function asksForVerification(result){try{const value=typeof result==='string'?JS
 // with an ephemeral partition, without access to any logged-in browser profile.
 export function createParserBrowser({BrowserWindow,allowTestLoopback=false}={}){
  const windows=new Set(),sessions=new Map();
- async function extract({url,ready,extract,scripts=[],timeout=40000,key=randomUUID(),manualVerification,onProgress=()=>{}},{signal}={}){
+ async function extract(input,{signal}={}){
+  const params={...input,key:input.key||randomUUID()};
+  try{return await extractOnce(params,signal,false);}
+  catch(error){
+   signal?.throwIfAborted();
+   if(error.code!=='MEDIA_PROXY_UNAVAILABLE'||input.manualVerification||allowTestLoopback)throw error;
+   // Retry only one failed main-frame connection. Never repeat a verification,
+   // login flow, site refusal or a transfer that has already started.
+   return extractOnce(params,signal,true);
+  }
+ }
+ async function extractOnce({url,ready,extract,scripts=[],timeout=40000,key,manualVerification,onProgress=()=>{}},signal,refresh){
   if(!BrowserWindow)throw Object.assign(Error('此网站需要桌面解析浏览器，请在桌面软件中重试'),{code:'PARSER_BROWSER_REQUIRED'});
   remoteUrl(url,{allowTestLoopback});signal?.throwIfAborted();
   if(!/^[a-z0-9-]{1,80}$/i.test(key))throw Error('解析浏览器身份无效');
@@ -37,11 +49,45 @@ export function createParserBrowser({BrowserWindow,allowTestLoopback=false}={}){
   const log=stage=>{if(process.env.SHENSI_PARSER_DIAGNOSTICS==='1')console.log('parser-browser: '+stage);};
   arm(normalTimeout+5000,failure('解析网页等待超时，请检查链接或稍后重试','PARSER_BROWSER_NO_RESULT'));log('created');
   try{
-   const wc=win.webContents,cache=new Map(),proxy=process.env.HTTPS_PROXY||process.env.HTTP_PROXY;wc.setAudioMuted(true);wc.setWindowOpenHandler(()=>({action:'deny'}));wc.session.setPermissionRequestHandler((_w,_p,reply)=>reply(false));
-   if(proxy&&!allowTestLoopback)await wc.session.setProxy({proxyRules:proxy});
+   const wc=win.webContents,cache=new Map();
+   wc.setAudioMuted(true);wc.setWindowOpenHandler(()=>({action:'deny'}));wc.session.setPermissionRequestHandler((_w,_p,reply)=>reply(false));
+   if(!allowTestLoopback){
+    const route=await mediaRoute(new URL(url),{signal,refresh});
+    check();
+    if(refresh&&!route.proxy)throw proxyUnavailable();
+    if(route.source==='environment'){
+     const endpoint=new URL(route.proxy);
+     if(endpoint.username||endpoint.password)throw failure('请在系统中配置需要认证的代理后重试。','MEDIA_PROXY_CONFIG');
+     await wc.session.setProxy({mode:'fixed_servers',proxyRules:endpoint.protocol+'//'+endpoint.host,
+      proxyBypassRules:process.env.no_proxy||process.env.NO_PROXY||''});
+    }else{
+     await wc.session.setProxy({mode:'system'});
+    }
+    if(refresh){
+     await wc.session.forceReloadProxyConfig?.();
+     await wc.session.closeAllConnections?.();
+    }
+    check();
+   }
    wc.session.webRequest.onBeforeRequest({urls:['<all_urls>']},(request,reply)=>{
     if(/^(data|blob):/.test(request.url))return reply({cancel:false});
-    try{const u=remoteUrl(request.url,{allowTestLoopback});if(allowTestLoopback)return reply({cancel:false});let check=cache.get(u.hostname);if(!check){check=lookup(u.hostname,{all:true}).then(list=>list.length>0&&list.every(a=>publicAddress(a.address)||proxy&&/^198\.(18|19)\./.test(a.address))).catch(()=>false);cache.set(u.hostname,check);}void check.then(ok=>reply({cancel:!ok}));}catch{reply({cancel:true});}
+    try{
+     const u=remoteUrl(request.url,{allowTestLoopback});
+     if(allowTestLoopback)return reply({cancel:false});
+     let pending=cache.get(u.hostname);
+     if(!pending){
+      pending=lookup(u.hostname,{all:true}).catch(()=>[]);
+      cache.set(u.hostname,pending);
+     }
+     void pending.then(async list=>{
+      if(!list.length)return false;
+      if(list.every(a=>publicAddress(a.address)))return true;
+      if(!list.every(a=>virtualAddress(a.address)))return false;
+      // Virtual DNS responses are usable only if Chromium will proxy this URL.
+      const rule=await wc.session.resolveProxy(u.href);
+      return /^(?:PROXY|HTTP|HTTPS|SOCKS5?)\s+/i.test(rule.trim());
+     }).then(ok=>reply({cancel:!ok}),()=>reply({cancel:true}));
+    }catch{reply({cancel:true});}
    });
    await win.loadURL('about:blank');log('blank-ready');wc.debugger.attach('1.3');log('attached');await wc.debugger.sendCommand('Page.enable');log('enabled');
    for(const script of scripts)if(typeof script==='string')await wc.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument',{source:script});
@@ -49,7 +95,7 @@ export function createParserBrowser({BrowserWindow,allowTestLoopback=false}={}){
    wc.on('did-fail-load',(_event,code,_description,_url,main)=>{
     // Redirects and renderer-driven navigation normally cancel a previous load.
     if(main&&code!==-3&&!signal?.aborted&&!win.isDestroyed()){
-     terminalError=failure('无法加载作品页，请检查网络或分享链接（'+code+'）','PARSER_NAVIGATION_FAILED');
+     terminalError=code===-130?proxyUnavailable():failure('无法加载作品页，请检查网络或分享链接（'+code+'）','PARSER_NAVIGATION_FAILED');
     }
    });
    wc.on('did-navigate',(_event,_url,status)=>{
@@ -57,7 +103,10 @@ export function createParserBrowser({BrowserWindow,allowTestLoopback=false}={}){
      terminalError=failure('作品页已失效或内容已被移除','PARSER_NOT_FOUND');
     }
    });
-   void win.loadURL(url).then(()=>log('loaded')).catch(e=>{if(e.errno!==-3&&e.code!=='ERR_ABORTED')navigationError=e;});
+   void win.loadURL(url).then(()=>log('loaded')).catch(e=>{
+    if(proxyConnectionFailure(e))terminalError=proxyUnavailable();
+    else if(e.errno!==-3&&e.code!=='ERR_ABORTED')navigationError=e;
+   });
    log('navigating');
    const deadline=Date.now()+normalTimeout;let reason;
    while(waiting||Date.now()<deadline){check();
