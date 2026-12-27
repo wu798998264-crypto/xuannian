@@ -1,6 +1,6 @@
 {
   "name": "xuannian",
-  "version": "9.3.10",
+  "version": "9.3.11",
   "description": "玄念本地剪切板、收藏、置顶便签与全盘查找工具",
   "main": "src/main.js",
   "scripts": {
@@ -13,6 +13,7 @@
     "test:search": "node tests/file-search.js && node tests/search-recovery.cjs && electron tests/search-surface-electron.js",
     "test:clipboard-startup": "electron tests/clipboard-startup-electron.js",
     "test:downloads": "node tests/media-downloads.js && electron tests/downloads-native-electron.js",
+    "test:media-actions": "node tests/windows-taskbar.cjs && electron tests/media-actions-electron.cjs",
     "test:media-navigation": "electron tests/media-navigation-electron.js",
     "test:video-task": "node tests/media-route.mjs && node tests/video-share.mjs && node tests/video-task-electron.cjs",
     "test:runtime": "electron tests/electron-runtime-probe.js && electron tests/media-portal-automation-probe.js && electron tests/media-cover-electron.js && node tests/media-route.mjs && node tests/video-share.mjs && node tests/video-task-electron.cjs",
@@ -51,6 +52,10 @@
       "integration/**/*"
     ],
     "extraResources": [
+      {
+        "from": "src/xuannian-logo.ico",
+        "to": "icons/xuannian-taskbar-v2.ico"
+      },
       {
         "from": "src/native/XuanNianMediaMove.exe",
         "to": "native/XuanNianMediaMove.exe"

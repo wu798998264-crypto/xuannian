@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog, globalShortcut, clipboard, desktopCapturer, screen, Menu, nativeImage, shell } = require('electron');
 const { Notification, WebContentsView, nativeTheme } = require('electron');
 const { createApplicationWindow } = require('./application-window');
+const localAudioPreview = require('./media-audio-preview').createAudioPreview();
 const macHotkeys = require('./mac-hotkeys');
 const { createMacShortcutRegistry } = require('./mac-shortcut-registry');
 const { applyNoteOrder } = require('./note-order');
@@ -308,6 +309,27 @@ if (!gotSingleInstanceLock) {
 
 function userDataFile() {
   return path.join(app.getPath('userData'), 'xuannian-data.json');
+}
+
+let taskbarIcon;
+function windowsIcon() {
+  return taskbarIcon ||= require('./windows-taskbar').windowsTaskbarIcon({
+    nativeImage, source: __dirname, resources: path.basename(path.dirname(__dirname)) === 'app.asar'
+      ? path.dirname(path.dirname(__dirname)) : process.resourcesPath,
+    userData: app.getPath('userData'), executable: startupExecutablePath(),
+    portable: !!process.env.PORTABLE_EXECUTABLE_FILE,
+  });
+}
+
+function windowsLaunchDetails() {
+  if (process.platform !== 'win32') return null;
+  return {
+    appId: WINDOWS_APP_ID,
+    ...(app.isPackaged ? {
+      appIconPath: windowsIcon().resource, appIconIndex: 0,
+      relaunchCommand: '"' + startupExecutablePath() + '"', relaunchDisplayName: '玄念',
+    } : {}),
+  };
 }
 
 function appIconPath() {
@@ -2473,7 +2495,7 @@ function createStickyNoteWindow({ noteId = '', editNew = false, source = '', pre
     thickFrame: false,
     skipTaskbar: false,
     alwaysOnTop: true,
-    icon: appIconPath(),
+    icon: process.platform === 'win32' ? windowsIcon().image : appIconPath(),
     title: `玄念${app.getVersion()}便签`,
     transparent: true,
     backgroundColor: '#00000000',
@@ -2486,6 +2508,7 @@ function createStickyNoteWindow({ noteId = '', editNew = false, source = '', pre
       backgroundThrottling: true,
     },
   });
+  if (process.platform === 'win32') win.setAppDetails(windowsLaunchDetails());
   const webContentsId = win.webContents.id;
   stickyWindows.add(win);
   const initialImageLayout = !editNew ? initialStickyImageLayout(note, size) : null;
@@ -2552,18 +2575,12 @@ function createWindow() {
   mainWindow = createApplicationWindow({
     skipTaskbar: false,
     minimizable: true,
-    windowsAppDetails: process.platform === 'win32' ? {
-      appId: WINDOWS_APP_ID,
-      ...(app.isPackaged ? {
-        appIconPath: startupExecutablePath(), appIconIndex: 0,
-        relaunchCommand: '"' + startupExecutablePath() + '"', relaunchDisplayName: '玄念',
-      } : {}),
-    } : null,
+    windowsAppDetails: windowsLaunchDetails(),
     width: 1180,
     height: 780,
     minWidth: MAIN_WINDOW_MIN_WIDTH,
     minHeight: MAIN_WINDOW_MIN_HEIGHT,
-    icon: appIconPath(),
+    icon: process.platform === 'win32' ? windowsIcon().image : appIconPath(),
     title: `玄念${app.getVersion()}`,
     frame: process.platform === 'darwin',
     resizable: true,
@@ -2612,10 +2629,20 @@ function createWindow() {
   mainWindow.on('minimize', notifyMainSuspend);
   if (process.platform === 'win32') {
     const showInTaskbar = () => {
-      if (!mainWindow.isDestroyed()) mainWindow.setSkipTaskbar(false);
+      if (mainWindow.isDestroyed()) return;
+      mainWindow.setSkipTaskbar(false);
+      const icon = windowsIcon().image;
+      if (icon) mainWindow.setIcon(icon);
     };
     mainWindow.on('restore', showInTaskbar);
     mainWindow.on('show', showInTaskbar);
+    if (app.isPackaged && !process.env.PORTABLE_EXECUTABLE_FILE) {
+      setImmediate(() => require('./windows-taskbar').refreshInstalledIcons({
+        shell, executable: process.execPath, appId: WINDOWS_APP_ID, resource: windowsIcon().resource,
+        links: [path.join(app.getPath('desktop'), '玄念.lnk'),
+          path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', '玄念.lnk')],
+      }));
+    }
   }
   mainWindow.on('closed', () => {
     mainWindowResizeSession = null;
@@ -8837,6 +8864,7 @@ app.on('before-quit', (event) => {
 
 app.on('will-quit', () => {
   runtimeLog('will-quit');
+  localAudioPreview.release();
   if (updateCheckTimer) {
     clearTimeout(updateCheckTimer);
     updateCheckTimer = null;
@@ -9045,21 +9073,64 @@ ipcMain.handle('media:deleteLocalBatch', async (_event, filePaths, location) => 
   if (result.ok) invalidateMediaListCache();
   return result;
 });
-ipcMain.handle('media:deleteDownloadHistoryItem', async (_event, taskId, recordOnly = false) => {
-  const id = String(taskId || '').trim();
-  const task = mediaDownloads().history().find((item) => item.id === id);
-  if (!task) return { ok: false, reason: '下载记录不存在或已被清除' };
-  const filePath = String(task.path || '').trim();
-  const removed = await runMediaFileOperation('delete completed media download', async () => {
-    const existed = !recordOnly && mediaDownloads().isCurrent(filePath, id);
-    if (existed) {
-      await shell.trashItem(filePath);
-    }
-    mediaDownloads().forget([filePath], id);
-    notifyMediaDownloadsChanged({ status: 'deleted', path: filePath });
-    return { ok: true, missing: !existed };
+async function removeMediaTasks(ids, recordOnly) {
+  return runMediaFileOperation('remove completed media downloads', async () => {
+    const result = await mediaDownloads().removeCompleted(ids, recordOnly === true, file => shell.trashItem(file));
+    if (result.ok) notifyMediaDownloadsChanged({
+      status: 'history-removed', ids: result.removedIds, paths: result.deletedPaths,
+    });
+    return result;
   });
-  return removed;
+}
+
+ipcMain.handle('media:deleteDownloadHistoryItem', (_event, taskId, recordOnly = false) =>
+  removeMediaTasks([taskId], recordOnly));
+ipcMain.handle('media:deleteDownloadHistoryBatch', (_event, taskIds, recordOnly = false) =>
+  removeMediaTasks(taskIds, recordOnly));
+
+async function isVerifiedMediaFile(filePath, taskId, location) {
+  if (typeof filePath !== 'string' || !path.isAbsolute(filePath) || !mediaKindForPath(filePath)) return false;
+  if (taskId) return typeof taskId === 'string' && mediaDownloads().isCurrent(filePath, taskId);
+  if (location !== 'favorites') return false;
+  const root = mediaDirectories().favoritePath;
+  if (!isPathInside(filePath, root)) return false;
+  try {
+    const [stat, file, directory] = await Promise.all([
+      fs.promises.lstat(filePath), fs.promises.realpath(filePath), fs.promises.realpath(root),
+    ]);
+    return stat.isFile() && isPathInside(file, directory);
+  } catch { return false; }
+}
+
+ipcMain.handle('media:fileAction', async (event, action, filePath, taskId, location) => {
+  if (event.sender !== mainWindow?.webContents || !['copy', 'cut', 'play', 'reveal', 'audio-preview', 'release-preview'].includes(action)) {
+    return { ok: false, reason: '不支持此操作' };
+  }
+  if (action === 'release-preview') {
+    localAudioPreview.release();
+    return { ok: true };
+  }
+  return runMediaFileOperation('local media action', async () => {
+    if (!await isVerifiedMediaFile(filePath, taskId, location)) {
+      return { ok: false, reason: '原文件已移动、删除或被替换，请刷新列表' };
+    }
+    if (action === 'play' || action === 'audio-preview') {
+      if (mediaKindForPath(filePath) !== 'audio' || isLyricsPath(filePath)) return { ok: false, reason: '请选择音频文件' };
+      if (action === 'audio-preview') {
+        return localAudioPreview.prepare(filePath, process.env.SHENSI_FFMPEG_PATH, app.getPath('temp'));
+      }
+      return { ok: true, url: pathToFileURL(filePath).href };
+    }
+    if (action === 'reveal') {
+      shell.showItemInFolder(filePath);
+      return { ok: true };
+    }
+    const copied = await copyFileToClipboard(filePath, action);
+    if (!copied) return { ok: false, reason: '写入剪贴板失败，请重试' };
+    const macMove = process.platform === 'darwin' && action === 'cut';
+    return { ok: true, message: macMove ? '已复制文件，在访达中按 ⌥⌘V 移动到目标文件夹'
+      : action === 'cut' ? '已剪切文件，请在目标文件夹粘贴' : '已复制文件' };
+  });
 });
 ipcMain.handle('media:clearDownloadHistory', () => {
   const result = clearCompletedMediaDownloadHistory();
@@ -9735,13 +9806,23 @@ ipcMain.handle('ui:showItemContextMenu', (event, kind, options = {}) => {
     }
     items.push({ type: 'separator' });
     items.push(action('delete', '删除'));
-  } else if (kind === 'media') {
-    if (options.location !== 'favorites' && options.canFavorite !== false) {
+  } else if (kind === 'media-task' && options.cancellable) {
+    items.push(action('cancel', options.queued ? '取消排队' : '删除下载任务'));
+  } else if (kind === 'media' || kind === 'media-task') {
+    const task = kind === 'media-task';
+    const available = !task || options.available === true;
+    if (available) {
+      if (options.audio) items.push(action('play', options.playing ? '暂停播放' : '播放音频'));
+      items.push(action('open', '打开文件'));
+      items.push(action('reveal', '打开所在文件夹'));
+      items.push({ type: 'separator' });
+      items.push(action('copy', '复制'));
+      items.push(action('cut', process.platform === 'darwin' ? '剪切（在访达中移动）' : '剪切'));
+    }
+    if (!task && options.location !== 'favorites' && options.canFavorite !== false) {
       items.push(action('favorite', options.favorite ? '已收藏' : '收藏', { enabled: !options.favorite }));
     }
-    items.push(action('open', '打开文件'));
-    items.push(action('reveal', '打开所在文件夹'));
-    if (options.location === 'favorites') {
+    if (!task && options.location === 'favorites') {
       const collections = Array.isArray(options.collections)
         ? options.collections.map((name) => String(name || '').trim()).filter(Boolean).slice(0, 50)
         : [];
@@ -9753,9 +9834,10 @@ ipcMain.handle('ui:showItemContextMenu', (event, kind, options = {}) => {
         ],
       });
     }
-    items.push({ type: 'separator' });
+    if (available) items.push({ type: 'separator' });
+    if (task) items.push(action('remove', '仅移除记录'));
     items.push(action('batch-delete', '批量删除'));
-    items.push(action('delete', '删除'));
+    if (available) items.push(action('delete', task ? '删除文件' : '删除'));
   } else if (kind === 'media-folder') {
     items.push(action('open-folder', '打开文件夹'));
     items.push({ type: 'separator' });

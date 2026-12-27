@@ -1278,8 +1278,7 @@ async function run() {
       api.previewMediaMusicResult=async url=>{ previewedSongs.push(url); return {ok:true,requestId:77}; };
       api.openHighQualityMusic=async query=>{ highQualityRequests.push(query); return {ok:true,target:'quark',message:'已打开夸克'}; };
       api.openPath=async filePath=>{ openedDownloadHistory.push(filePath); return true; };
-      api.showFileContextMenu=async filePath=>{ downloadHistoryContextMenus.push(filePath); return true; };
-      api.deleteMediaDownloadHistoryItem=async taskId=>{ deletedDownloadHistory.push(taskId); return {ok:true}; };
+      api.deleteMediaDownloadHistoryItem=async taskId=>{ deletedDownloadHistory.push(taskId); return {ok:true,removedIds:[taskId]}; };
       api.clearMediaDownloadHistory=async()=>{ clearedDownloadHistory+=1; return {ok:true,cleared:11}; };
       api.cancelMediaDownloadTask=async taskId=>{ cancelledDownloadTasks.push(taskId); return {ok:true,cancelled:true}; };
       api.setMediaDownloadTaskPaused=async(taskId,paused)=>{ pausedDownloadTasks.push({taskId,paused}); return {ok:true,paused}; };
@@ -1287,9 +1286,16 @@ async function run() {
       api.setMediaBrowserBounds=(bounds,visible,mode)=>{ browserBoundsRequests.push({visible,mode}); return true; };
       api.openExternal=async url=>{ externalUrls.push(url); return true; };
       api.copyText=async value=>{ copiedText.push(value); return true; };
-      api.copyFileToClipboard=async value=>{ copiedFiles.push(value); return true; };
+      api.mediaFileAction=async(action,value)=>{
+        if(action==='copy') copiedFiles.push(value);
+        return {ok:action==='copy'};
+      };
       api.startFileDrag=value=>{ draggedFiles.push(value); return true; };
       api.showItemContextMenu=async(kind,options)=>{
+        if(kind==='media-task'){
+          downloadHistoryContextMenus.push({kind,available:options.available,audio:options.audio});
+          return '';
+        }
         contextMenus.push({kind,options});
         if(kind==='music-search-result'&&musicContextMenuAction){
           const action=musicContextMenuAction;
@@ -1423,7 +1429,7 @@ async function run() {
       const lyricsRow=[...document.querySelectorAll('#mediaDownloadsList [data-media-row]')].find(row=>row.querySelector('.media-name')?.textContent.trim()==='测试歌曲歌词.lrc');
       const downloadedMusicControls={
         rowPlayButtons:document.querySelectorAll('#mediaDownloadsList [data-media-action="play"]').length,
-        localPlayerVisible:!!document.querySelector('#mediaLocalPlayer'),
+        localPlayerVisible:!document.querySelector('#mediaNowPlaying').hidden,
         audioOpens:[...document.querySelectorAll('#mediaDownloadsList [data-media-action="open"]')].map(el=>el.title),
         musicProviderLabel:document.querySelector('#mediaMusicProvider')?.textContent.trim()||'',
         musicManualPortalAvailable:!document.querySelector('#mediaMusicManualPortal').hidden,
@@ -1754,7 +1760,7 @@ async function run() {
   assert.strictEqual(mediaLibraryMetrics.verificationFlow.closedAfterVerification, true, 'successful verification must return to the application');
   assert.deepStrictEqual(mediaLibraryMetrics.browserTogglePersistence, {available:true,browserVisible:true});
   assert.deepStrictEqual(mediaLibraryMetrics.localPlaybackRequests, []);
-  assert.deepStrictEqual(mediaLibraryMetrics.downloadedMusicControls, {rowPlayButtons:0,localPlayerVisible:false,audioOpens:['打开歌词','打开文件'],musicProviderLabel:'歌曲宝',musicManualPortalAvailable:true,firstDownloaded:'测试歌曲歌词.lrc',lyricsVisible:true,lyricsType:'LRC · 歌词',lyricsFavoriteButton:false});
+  assert.deepStrictEqual(mediaLibraryMetrics.downloadedMusicControls, {rowPlayButtons:1,localPlayerVisible:false,audioOpens:['打开歌词','打开文件'],musicProviderLabel:'歌曲宝',musicManualPortalAvailable:true,firstDownloaded:'测试歌曲歌词.lrc',lyricsVisible:true,lyricsType:'LRC · 歌词',lyricsFavoriteButton:false});
   assert.strictEqual(mediaLibraryMetrics.providerRouting.douyinProvider.id, 'douyin');
   assert.strictEqual(mediaLibraryMetrics.providerRouting.douyinProvider.portalUrl, 'https://dlpanda.com/zh-CN');
   assert.strictEqual(mediaLibraryMetrics.providerRouting.douyinProvider.autoDownloadQuality, 'highest');
@@ -1826,7 +1832,7 @@ async function run() {
   assert(mediaLibraryMetrics.completedHistory.summary.includes('1 项进行中'));
   assert.deepStrictEqual(mediaLibraryMetrics.completedHistoryActions, {
     opened:['C:/Downloads/音乐/测试歌曲歌词.lrc'],
-    contextMenus:['C:/Downloads/音乐/测试歌曲歌词.lrc'],
+    contextMenus:[{kind:'media-task',available:true,audio:false}],
     deleted:['runtime-completed-11'],
     stillPresent:false,
   });

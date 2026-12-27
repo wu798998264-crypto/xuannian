@@ -1,0 +1,53 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+
+// Only inspect the HWND owned by the Electron test instance.
+internal static class WindowIconProbe {
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(
+    IntPtr hwnd, uint message, UIntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern uint PrivateExtractIcons(
+    string file, int index, int width, int height, IntPtr[] icons, uint[] ids, uint count, uint flags);
+  [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
+
+  static void Verify(IntPtr icon, string name, string folder) {
+    if (icon == IntPtr.Zero) throw new Exception("Missing icon: " + name);
+    using (Bitmap bitmap = Icon.FromHandle(icon).ToBitmap()) {
+      int dark=0, light=0, count=bitmap.Width * bitmap.Height;
+      for (int y=0; y<bitmap.Height; y++) for (int x=0; x<bitmap.Width; x++) {
+        Color c=bitmap.GetPixel(x,y);
+        if (c.A < 144) continue;
+        if (Math.Max(c.R,Math.Max(c.G,c.B)) < 105) dark++;
+        if (Math.Min(c.R,Math.Min(c.G,c.B)) > 165) light++;
+      }
+      if (!String.IsNullOrEmpty(folder)) bitmap.Save(Path.Combine(folder, name+".png"), System.Drawing.Imaging.ImageFormat.Png);
+      Console.WriteLine("{0} actual={1} dark={2} light={3}", name, bitmap.Width, dark, light);
+      if (dark < count * .28 || light < count * .06) throw new Exception("Icon lost its foreground or background: " + name);
+    }
+  }
+
+  static int Main(string[] args) {
+    try {
+      if (args[0]=="window") {
+        IntPtr hwnd=new IntPtr(Int64.Parse(args[1]));
+        uint pid;
+        if (GetWindowThreadProcessId(hwnd,out pid)==0 || pid!=UInt32.Parse(args[2])) throw new Exception("Expected test window");
+        for (uint kind=0; kind<=1; kind++) {
+          IntPtr icon;
+          if (SendMessageTimeout(hwnd, 0x007f, new UIntPtr(kind), IntPtr.Zero, 2, 2500, out icon)==IntPtr.Zero) throw new Exception("WM_GETICON timeout");
+          Verify(icon, args[3]+(kind==0?"-small":"-large"), args.Length>4?args[4]:null);
+        }
+      } else if (args[0]=="file") {
+        foreach (int size in new[]{16,20,24,28,32,40,48,64,96,128,256}) {
+          var icons=new IntPtr[1];
+          if (PrivateExtractIcons(args[1],0,size,size,icons,new uint[1],1,0)!=1) throw new Exception("Extraction failed: "+size);
+          try { Verify(icons[0], args[2]+"-"+size, args.Length>3?args[3]:null); }
+          finally { DestroyIcon(icons[0]); }
+        }
+      } else throw new Exception("Invalid probe mode");
+      return 0;
+    } catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+  }
+}

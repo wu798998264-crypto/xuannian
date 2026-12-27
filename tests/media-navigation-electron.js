@@ -126,7 +126,9 @@ async function verify(){
   await shot('01-downloaded');
   await click('#mediaDownloadsList [data-media-action="more"]');
   assert.equal(await run(()=>testMenu[0][0]),'media');
-  assert(await run(()=>!document.querySelector('#mediaLocalPlayer,#mediaDownloadsList [data-media-action=play]')));
+  assert(await run(()=>document.querySelector('#mediaNowPlaying').hidden &&
+    document.querySelectorAll('#mediaDownloadsList [data-media-action=play]').length===6 &&
+    document.querySelectorAll('#mediaDownloadsList [data-media-action=open]').length===13));
   for(const [kind,count] of [['audio',6],['image',1],['video',6]]){
     await select('downloads',kind);
     assert.equal(await run(()=>filteredMediaItems('downloads').length),count);

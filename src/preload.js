@@ -402,6 +402,12 @@ contextBridge.exposeInMainWorld('nativeAPI', {
   async deleteMediaDownloadHistoryItem(taskId, recordOnly = false) {
     return ipcRenderer.invoke('media:deleteDownloadHistoryItem', taskId || '', !!recordOnly);
   },
+  async deleteMediaDownloadHistoryBatch(taskIds, recordOnly = false) {
+    return ipcRenderer.invoke('media:deleteDownloadHistoryBatch', Array.isArray(taskIds) ? taskIds : [], !!recordOnly);
+  },
+  async mediaFileAction(action, filePath, taskId, location) {
+    return ipcRenderer.invoke('media:fileAction', action, filePath, taskId, location);
+  },
   async clearMediaDownloadHistory() {
     return ipcRenderer.invoke('media:clearDownloadHistory');
   },

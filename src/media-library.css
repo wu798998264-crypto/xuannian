@@ -273,6 +273,46 @@ body.dark .media-kind.lyrics{background:#303947;color:#b7cbed}
 .media-row-action.active svg{fill:currentColor}
 .media-row-action svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .media-empty{height:100%;display:grid;place-items:center;padding:24px;color:var(--muted);font-size:13px;text-align:center}
+.media-task-tools,.media-task-batch,.media-transport,.media-track-line{display:flex;align-items:center}
+.media-task-tools{gap:2px;flex:none}
+.media-task-tools button{white-space:nowrap}
+#mediaDownloadSummary{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#mediaTaskBatchStart,#mediaTaskBatchCancel{color:var(--media-green);font-weight:600}
+.media-task-batch{flex:none;flex-wrap:wrap;gap:5px;padding:6px 7px;font-size:12px;border-radius:10px;background:var(--panel-soft);color:var(--media-ink)}
+.media-task-batch button{height:29px;padding:0 8px;border-radius:7px;font-size:12px;white-space:nowrap;color:var(--text)}
+.media-task-batch button:enabled:hover{background:var(--panel)}
+.media-task-batch button:disabled,.media-task-tools button:disabled{opacity:.45;cursor:default}
+#mediaTaskSelectAll{color:var(--media-green);font-weight:600}
+#mediaTaskSelectionCount{flex:1;white-space:nowrap;min-width:55px}
+#mediaTaskTrash{color:var(--danger);background:color-mix(in srgb,var(--danger) 8%,var(--panel))}
+#mediaTaskTrash:enabled:hover{background:color-mix(in srgb,var(--danger) 15%,var(--panel))}
+.media-download-task.is-selectable{cursor:pointer;user-select:none;padding-inline:7px;border-radius:8px}
+.media-download-task.is-selectable:hover{background:var(--panel-soft)}
+.media-download-task.is-selected{background:color-mix(in srgb,var(--media-green) 7%,var(--panel))}
+.media-task-select{display:grid;place-items:center;flex:none;width:20px;height:20px;padding:0;border-radius:6px;border:1.5px solid var(--muted);background:var(--panel);color:transparent}
+.media-task-select[aria-checked=true]{background:var(--media-green);border-color:var(--media-green);color:var(--panel)}
+.media-task-select svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+.media-kind.media-inline-play{cursor:pointer;position:relative;border-radius:50%;padding:0;-webkit-user-drag:none}
+.media-inline-play svg,#mediaTrackToggle svg{width:20px;height:20px;fill:currentColor;stroke:none;pointer-events:none}
+.media-kind.media-inline-play:hover,.media-kind.media-inline-play[aria-pressed=true],#mediaTrackToggle{background:#6d54b5;color:white}
+body.dark .media-kind.media-inline-play:is(:hover,[aria-pressed=true]),body.dark #mediaTrackToggle{background:#bba6fa;color:#211b30}
+.media-transport{flex:none;gap:13px;min-width:0;padding:11px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel-soft);-webkit-app-region:no-drag}
+#mediaView>.media-transport{margin-top:8px}
+.media-transport button{flex:none;display:grid;place-items:center;width:33px;height:33px;padding:0;border-radius:50%}
+.media-transport button:hover{filter:brightness(.91)}
+.media-track-info{min-width:0;flex:1;display:grid;gap:5px}
+.media-track-line{gap:12px;justify-content:space-between}
+#mediaTrackName{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:var(--text);font-weight:600}
+#mediaTrackTime{flex:none;font-size:12px;color:var(--media-ink);font-variant-numeric:tabular-nums}
+#mediaTrackSeek{width:100%;height:14px;margin:0;accent-color:#7960bf;cursor:pointer;min-width:0}
+body.dark #mediaTrackSeek{accent-color:#bba6fa}
+#mediaTrackClose{width:26px;height:26px;color:var(--media-ink)}
+#mediaTrackClose:hover{background:var(--panel)}
+#mediaTrackClose svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+.media-download-popover .media-transport{padding:10px;gap:9px}
+.media-download-popover .media-track-line{gap:7px}
+body:not(.dark) #mediaTaskTrash{color:#b12034}
+body.dark #mediaTaskTrash{color:#ff9caa}
 @media(max-width:960px){
   .media-nav-left{gap:9px}
   .media-tab{padding:0 12px;gap:7px}

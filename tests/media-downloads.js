@@ -69,6 +69,40 @@ async function main() {
     const empty = createMediaDownloads(path.join(root, 'new.json'));
     assert.equal((await empty.list()).length, 0);
     assert.equal((await listMediaFiles(shared, favorites)).filter(item => item.location === 'downloads').length, 0);
+    const tasksFile = path.join(root, 'batch.json');
+    const batch = createMediaDownloads(tasksFile);
+    const copy = create('仅移除.wav', 'keep');
+    const first = create('一.wav', 'one');
+    const second = create('二.wav', 'two');
+    const replaced = create('三.wav', 'three');
+    const latest = create('四.wav', 'four');
+    for (const file of [copy, first, second, replaced, latest]) batch.record(file);
+    const move = value => fs.renameSync(value, path.join(root, path.basename(value)));
+    const removed = await batch.removeCompleted(['keep', 'keep', 'unknown'], true, () => assert.fail('must not trash'));
+    assert.deepEqual(removed.removedIds, ['keep']);
+    assert(createMediaDownloads(tasksFile).isCurrent(copy.path, 'keep'));
+    assert(fs.existsSync(copy.path));
+    move(replaced.path);
+    fs.writeFileSync(replaced.path, Buffer.alloc(32, 66));
+    const trashed = [];
+    const result = await batch.removeCompleted(['one', 'two', 'three', 'four', 'one', '../browser'], false, async file => {
+      assert.notEqual(file, replaced.path);
+      if (file === second.path) throw Error('busy');
+      trashed.push(file);
+      move(file);
+      if (file === latest.path) batch.record(create(latest.name, 'four-new'));
+    });
+    assert.deepEqual(trashed.sort(), [first.path, latest.path].sort());
+    assert.deepEqual(result.skippedIds, ['three']);
+    assert.deepEqual(result.failedIds, ['two']);
+    assert.deepEqual(result.removedIds.sort(), ['four', 'one']);
+    const saved = createMediaDownloads(tasksFile);
+    assert.deepEqual(saved.history().map(t => t.id).sort(), ['four-new', 'three', 'two']);
+    assert(saved.isCurrent(latest.path, 'four-new'));
+    assert(!saved.isCurrent(replaced.path, 'three') && fs.existsSync(replaced.path));
+    assert(saved.isCurrent(copy.path) && fs.existsSync(second.path));
+    assert.deepEqual((await saved.list()).map(item => item.taskId).sort(), ['four-new', 'keep', 'two']);
+    console.log('Batch removal, duplicate IDs, partial failures, replacements and concurrent completions passed');
     console.log('Download ownership, v1 migration, images, history clearing, moved files and replacement guards passed');
   } finally {
     if (path.dirname(root) === path.resolve(os.tmpdir()) && path.basename(root).startsWith('xuannian-downloads-')) {

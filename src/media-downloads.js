@@ -128,7 +128,53 @@ function createMediaDownloads(file, onError = () => {}) {
     return { ok: true, cleared };
   }
 
-  return { record, list, history: () => items, isCurrent, forget, clearHistory };
+  // Resolve identifiers against the original history, never renderer-supplied
+  // paths. A newer completion at the same path must survive an in-flight trash.
+  async function removeCompleted(ids, recordOnly, trashItem) {
+    const wanted = new Set(Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && id) : []);
+    const targets = items.filter(item => wanted.has(item.id));
+    const removed = new Set();
+    const deletedPaths = [];
+    const failedIds = [];
+    const skippedIds = [];
+    for (const item of targets) {
+      if (!recordOnly) {
+        if (!isCurrent(item.path, item.id)) {
+          skippedIds.push(item.id);
+          continue;
+        }
+        try {
+          await trashItem(item.path);
+          deletedPaths.push(item.path);
+        } catch {
+          failedIds.push(item.id);
+          continue;
+        }
+      }
+      removed.add(item);
+    }
+    if (removed.size) {
+      const next = items.filter(item => !removed.has(item));
+      const remaining = new Map(files);
+      for (const item of removed) {
+        const key = normalizedPathKey(item.path);
+        if ((!recordOnly || item.location === 'favorites') && remaining.get(key)?.id === item.id) remaining.delete(key);
+      }
+      // Commit both views once. Keep the previous in-memory index on write failure.
+      writeJsonAtomicSync(file, JSON.stringify({ version: 2, items: next, files: [...remaining.values()] }));
+      items = next;
+      for (const key of files.keys()) if (!remaining.has(key)) files.delete(key);
+      cached = null;
+    }
+    const removedIds = [...removed].map(item => item.id);
+    return {
+      ok: !!removed.size, removedIds, deletedPaths, failedIds, skippedIds,
+      reason: removed.size ? '' : failedIds.length ? '文件被占用或无法移入回收站，请稍后重试'
+        : skippedIds.length ? '原文件已移动或被替换，可仅移除记录' : '下载记录不存在或已被清除',
+    };
+  }
+
+  return { record, list, history: () => items, isCurrent, forget, clearHistory, removeCompleted };
 }
 
 module.exports = { createMediaDownloads, sanitizeMediaDownloadHistory };
