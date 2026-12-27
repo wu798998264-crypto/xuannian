@@ -83,12 +83,20 @@ jobs:
           test -n "$app"
           node scripts/macos-after-sign.cjs "$app" "$version" "$ARCH"
           export XUANNIAN_TEST_BUNDLE="$PWD/$app/Contents/Resources/app.asar"
+          XUANNIAN_MEDIA_SCREENSHOTS="$RUNNER_TEMP/media-actions" npx electron tests/media-actions-electron.cjs
           node tests/favorites-transfer-electron.js export "$RUNNER_TEMP/favorites.zip"
           node tests/favorites-transfer-electron.js import "$RUNNER_TEMP/favorites.zip"
           node tests/music-download-live.js --two-click-fixture --hidden-fixture
           hdiutil verify "dist-mac/XuanNian-$version-$ARCH.dmg"
           test -s "dist-mac/XuanNian-$version-$ARCH.zip"
           test -s dist-mac/latest-mac.yml
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && !inputs.checks_only }}
+        with:
+          name: media-actions-${{ matrix.arch }}
+          path: ${{ runner.temp }}/media-actions/*.png
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: ${{ !inputs.checks_only }}
         with:

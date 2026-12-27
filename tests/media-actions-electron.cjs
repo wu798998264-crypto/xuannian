@@ -1,6 +1,7 @@
 'use strict';
 // Exercise production main/preload/renderer with isolated storage and generated test tones.
-// The native file-drop payload is inspected in memory, never sent to the system clipboard.
+// Windows inspects the in-memory file-drop data. Only an ephemeral GitHub-hosted
+// Mac may write a generated test tone to the native pasteboard.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -13,6 +14,9 @@ const out = process.env.XUANNIAN_MEDIA_SCREENSHOTS;
 const tempBase = fs.realpathSync.native(os.tmpdir());
 const temp = fs.mkdtempSync(path.join(tempBase, 'xn-media-actions-'));
 const win32 = process.platform === 'win32';
+const mac = process.platform === 'darwin';
+const testMacBoard = mac && process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted';
+if (mac && process.env.GITHUB_ACTIONS === 'true') assert(testMacBoard, 'Native pasteboard checks require a hosted Mac');
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const records = [], errors = [], opened = [], trashed = [], menus = [], writes = [];
 if (out) fs.mkdirSync(out, { recursive: true });
@@ -115,7 +119,27 @@ Menu.buildFromTemplate = template => {
   return menu;
 };
 const isolatedExec = child.execFile;
+const macWriter = path.join(path.dirname(root),'native','xuannian-file-clipboard');
+const reader = path.join(temp,'ReadMediaFile');
+if (testMacBoard) {
+  fs.accessSync(macWriter,fs.constants.X_OK);
+  const source = path.join(temp,'ReadMediaFile.m');
+  fs.writeFileSync(source, `#import <AppKit/AppKit.h>
+  int main(void) {
+    @autoreleasepool {
+      NSPasteboard *board = NSPasteboard.generalPasteboard;
+      NSArray *urls = [board readObjectsForClasses:@[[NSURL class]]
+        options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
+      NSDictionary *data = @{@"count":@(board.changeCount), @"files":[urls valueForKey:@"path"] ?: @[]};
+      NSData *json = [NSJSONSerialization dataWithJSONObject:data options:0 error:NULL];
+      [[NSFileHandle fileHandleWithStandardOutput] writeData:json];
+      return 0;
+    }
+  }`);
+  runNative('/usr/bin/xcrun',['clang','-fobjc-arc','-framework','AppKit',source,'-o',reader]);
+}
 child.execFile = (binary,args,options,done) => {
+  if (testMacBoard && binary === macWriter) return execFile(binary,args,options,done);
   const native = args?.[0] === 'write-files' && path.basename(binary)==='XuanNianClipboardHelper.exe';
   const ps = options?.env?.XUANNIAN_CLIPBOARD_FILES;
   if (!native && !ps) return isolatedExec(binary,args,options,done);
@@ -197,12 +221,16 @@ async function main() {
     console.log('NATIVE_ICONS',output.trim());
   };
   await check('state.media.downloadTasks.length===6');
-  await icons('initial');
-  await run('closeModal();document.querySelector("#windowMinBtn").click()');
-  await until(()=>win.isMinimized(),'minimize');
-  win.restore();
-  await until(()=>win.isVisible()&&!win.isMinimized(),'restore');
-  await icons('restored');
+  if (win32) {
+    await icons('initial');
+    await run('closeModal();document.querySelector("#windowMinBtn").click()');
+    await until(()=>win.isMinimized(),'minimize');
+    win.restore();
+    await until(()=>win.isVisible()&&!win.isMinimized(),'restore');
+    await icons('restored');
+  } else if (mac) {
+    assert(await run('document.documentElement.classList.contains("platform-mac") && !document.querySelector("#windowMinBtn").getClientRects().length'));
+  }
   await run('closeModal();localStorage.setItem("xuannian.onboarding.first-run.v1","seen");localStorage.setItem("xuannian.quick-guide.v4","seen")');
   await run('(async()=>{await switchView("media",{skipCoach:true});setMediaTab("downloads");await refreshMediaLibrary({force:true});})()');
   assert.equal(await run('filteredMediaItems("downloads").length'),4);
@@ -211,6 +239,20 @@ async function main() {
   const d='#mediaDownloadsList [data-media-row="0"]';
   const t='[data-download-task-id="tone"]';
   const audio='document.querySelector("#mediaInlineAudio")';
+  async function verifyMacActions(selector) {
+    const read = () => JSON.parse(runNative(reader,[]));
+    for (const [label,feedback] of [['复制','已复制文件'],['剪切（在访达中移动）','⌥⌘V']]) {
+      const before=read().count;
+      await run('document.querySelector("#toast").textContent=""');
+      await context(selector,label);
+      await check('document.querySelector("#toast").textContent.includes('+JSON.stringify(feedback)+')');
+      const board=read();
+      assert(board.count>before,'pasteboard must change on each action');
+      assert.deepEqual(board.files.map(f=>fs.realpathSync.native(f).normalize('NFC')),[tone.normalize('NFC')]);
+      assert.deepEqual(fs.readFileSync(tone),wav,'cut must leave the source intact until a Finder move');
+    }
+    console.log('NATIVE_MAC_FILE_ACTIONS_OK',process.arch,selector);
+  }
   const fail=async(action,file,id,location='downloads')=>assert.equal(await run('api.mediaFileAction(...'+
     JSON.stringify([action,file,id,location])+').then(r=>r.ok)'),false);
   await fail('copy',other,'');
@@ -229,6 +271,7 @@ async function main() {
     await until(()=>writes.length===2,'cut from library');
     assert.deepEqual(writes,[[tone,'copy','1'],[tone,'cut','2']]);
   }
+  if(testMacBoard) await verifyMacActions(d);
   assert(fs.existsSync(tone));
   await click(d+' [data-media-action=open]');
   await until(()=>opened[0]===tone,'system open');
@@ -267,6 +310,10 @@ async function main() {
     await context(t,'剪切');
     await until(()=>writes.length===4,'cut from drawer');
     assert.deepEqual(writes.slice(2),[[tone,'copy','1'],[tone,'cut','2']]);
+    await check('document.querySelector("#mediaNowPlaying").hidden && !mediaPlayback.item');
+  }
+  if(testMacBoard) {
+    await verifyMacActions(t);
     await check('document.querySelector("#mediaNowPlaying").hidden && !mediaPlayback.item');
   }
   await context(t,'打开所在文件夹');
