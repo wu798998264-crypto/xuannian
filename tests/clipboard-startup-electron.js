@@ -69,10 +69,34 @@ const records = Array.from({ length: 500 }, (_, n) => ({
 }));
 const mainFile = path.join(dataDir, 'xuannian-data.json');
 const logFile = path.join(dataDir, 'xuannian-records.json');
-const initial = JSON.stringify({ notes, noteProjects: [{ id: 'p', name: '收藏' }], records: [], settings: {}, persistence: { recordsRevision: 1 } });
+const preflight = process.argv.find(arg => arg.startsWith('--preflight='))?.slice('--preflight='.length);
+const custom = path.join(root, '独立存储');
+const settings = preflight === 'custom' ? { storagePath: custom } : {};
+const initial = JSON.stringify({ notes, noteProjects: [{ id: 'p', name: '收藏' }], records: [], settings, persistence: { recordsRevision: 1 } });
 const log = JSON.stringify({ version: 1, revision: 2, records });
 fs.writeFileSync(mainFile, initial);
 fs.writeFileSync(logFile, log);
+if (preflight === 'custom') {
+  fs.mkdirSync(custom);
+  const file = path.join(custom, 'xuannian-data.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(initial), notes: [{ ...notes[0], content: '自定义目录中的收藏' }] }));
+  const { size, mtimeMs } = fs.statSync(file);
+  const files = { [file.toLocaleLowerCase('en-US')]: size + ':' + Math.round(mtimeMs) };
+  fs.writeFileSync(path.join(dataDir, 'xuannian-migration-state.json'), JSON.stringify({ version: 1, files }));
+  const fresh = [{ ...records[0], id: 'in-custom' }, ...records.slice(1)];
+  fs.writeFileSync(path.join(custom, 'xuannian-records.json'), JSON.stringify({ revision: 3, records: fresh }));
+} else if (preflight === 'migration') {
+  const legacy = path.join(root, '玄念6.0.2');
+  fs.mkdirSync(legacy);
+  fs.writeFileSync(path.join(legacy, 'xuannian-data.json'), JSON.stringify({
+    ...JSON.parse(initial), notes: [{ ...notes[0], id: 'b', content: '历史收藏' }],
+  }));
+} else if (preflight === 'recovery') {
+  fs.writeFileSync(mainFile + '.bak', initial);
+  fs.writeFileSync(mainFile, '{');
+  fs.writeFileSync(logFile + '.bak', log);
+  fs.writeFileSync(logFile, '{');
+} else if (preflight) throw Error('Unknown startup scenario');
 dialog.showErrorBox = (title, message) => { console.error(title, message); app.exit(2); };
 app.whenReady().then(() => session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_, done) => done({ cancel: true })));
 require(path.join(bundle, 'src/main'));
@@ -91,6 +115,26 @@ async function run() {
   const evaluate = code => win.webContents.executeJavaScript(code, true);
   await until(() => evaluate('state.records.length===500'), 'records');
   assert.equal(!!watch, !fallback);
+  if (preflight) {
+    const visible = await evaluate('({ notes: state.notes.map(n=>n.content).sort(), rows: state.records.map(r=>r.id) })');
+    const expected = records.map(row => row.id);
+    if (preflight === 'custom') expected[0] = 'in-custom';
+    assert.deepEqual(visible.rows, expected);
+    assert.equal(fs.readFileSync(logFile, 'utf8'), log);
+    if (preflight === 'migration') {
+      assert.deepEqual(visible.notes, ['原始收藏', '历史收藏'].sort());
+      const merged = JSON.parse(fs.readFileSync(mainFile, 'utf8'));
+      assert.deepEqual(merged.records.map(row => row.id), expected);
+      assert.deepEqual(merged.notes.map(row => row.id).sort(), ['a', 'b']);
+      const backup = fs.readdirSync(dataDir).find(name => name.startsWith('xuannian-data.startup-backup-'));
+      assert(backup && fs.readFileSync(path.join(dataDir, backup), 'utf8') === initial);
+    } else {
+      assert.deepEqual(visible.notes, [preflight === 'custom' ? '自定义目录中的收藏' : '原始收藏']);
+      assert.equal(fs.readFileSync(mainFile, 'utf8'), initial);
+    }
+    console.log('STARTUP_PREFLIGHT_OK', preflight, 'favorites and 500 records verified');
+    return;
+  }
   const mode = image ? 'image' : file ? 'file' : rich ? 'rich' : 'plain';
   await pause(image ? 16500 : 6300);
   if (image || file) assert(snapshotReads > 0, 'expected a real polling interval to run');

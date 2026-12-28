@@ -301,7 +301,8 @@ async function run() {
   assert(indexSource.includes('clipboardBatchDelete: {active:false,selectedIds:new Set(),revision:0,busy:false}'), 'clipboard batch selection must use persistent in-memory state');
   assert(indexSource.includes('function toggleClipboardBatchSelectAll()') && indexSource.includes('const visibleIds=filteredRecords().map'), 'clipboard select-all must operate on the current filtered result set');
   assert(indexSource.includes("else if(action==='batch-delete') startClipboardBatchDelete(record?.id)"), 'right-click batch delete must enter selection mode with the clicked record selected');
-  assert(indexSource.includes('state.records=await api.saveRecords(state.records.filter(item=>!selectedSet.has(item.id)))'), 'batch deletion must persist all removals in one write');
+  assert(indexSource.includes('state.records=await api.saveRecords(state.records.filter(item=>!selectedSet.has(item.id)),selectedIds)')
+    && indexSource.includes('nativeApi.deleteRecords(removedIds)'), 'batch deletion must remove only selected ids in one write');
   assert(indexSource.includes('data-media-batch-select-all="downloads"') && indexSource.includes('data-media-batch-select-all="favorites"'), 'downloaded and favorite media panels must expose select-all controls');
   assert(indexSource.includes('function confirmMediaBatchDelete(tab)') && indexSource.includes('api.deleteLocalMediaBatch('), 'media batch deletion must persist through the native bulk API');
   assert(indexSource.includes('batchDelete:{') && indexSource.includes('selectedPaths:new Set()'), 'media batch selection must persist independently of virtual rows');

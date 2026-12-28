@@ -36,7 +36,10 @@ body.dark #mediaView{--media-green:#8bdfc2;--media-ink:#bec3cb;--media-soft-line
 .media-download-clear{color:var(--media-ink);font-size:12px;border-radius:6px;padding:5px 8px}
 .media-download-view-all{height:39px;flex:none;color:var(--text);font-size:13px;font-weight:500;border-radius:9px;border:1px solid var(--line)}
 .media-download-view-all:hover,.media-download-clear:hover,.media-download-task-action:hover{background:var(--panel-soft)}
-.media-download-list{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.media-download-list{position:relative;flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;overflow-anchor:none}
+.media-task-history{position:relative}
+.media-task-history>div{position:absolute;left:0;right:0}
+.media-task-history .media-download-task{box-sizing:border-box;height:var(--task-height);content-visibility:visible}
 .media-download-task{padding:14px 0;border-bottom:1px solid var(--line);cursor:default;content-visibility:auto;contain-intrinsic-size:auto 77px}
 .media-download-task:last-child{border-bottom:0}
 .media-download-task[draggable=true],.media-row[draggable=true]{cursor:grab;user-select:none;-webkit-app-region:no-drag}

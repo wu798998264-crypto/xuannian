@@ -4,13 +4,6 @@ let cache = null;
 let cacheLoadPromise = null;
 let cacheGeneration = 0;
 
-function replaceCache(data) {
-  cacheGeneration += 1;
-  cache = data;
-  cacheLoadPromise = null;
-  return cache;
-}
-
 function invalidateCache() {
   cacheGeneration += 1;
   cache = null;
@@ -37,46 +30,26 @@ async function load() {
   return trackedPromise;
 }
 
-async function save(data) {
-  const cleanData = {
-    ...data,
-    settings: data?.settings ? Object.fromEntries(Object.entries(data.settings).filter(([key]) => key !== '__error')) : data?.settings,
-  };
-  const result = await ipcRenderer.invoke('data:save', cleanData);
-  replaceCache(result.data);
-  if (!result.ok) {
-    return { ok: false, reason: result.reason, data: cache };
-  }
-  return { ok: true, data: cache };
+async function save(changes) {
+  const result = await ipcRenderer.invoke('data:save', changes);
+  invalidateCache();
+  return result;
+}
+
+async function editRecords(action, value) {
+  const result = await ipcRenderer.invoke('records:edit', action, value);
+  invalidateCache();
+  return result;
 }
 
 function uid(prefix) {
   return `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
 }
 
-function attachmentFilePath(item) {
-  if (!item) return '';
-  return String(item.path || item.filePath || '').trim();
-}
-
-function recordFromNoteBackup(note, settings = {}) {
-  const attachments = Array.isArray(note?.attachments) ? note.attachments : [];
-  const files = attachments.map(attachmentFilePath).filter(Boolean);
-  const firstImage = attachments.find((item) => item?.kind === 'image' && (item.preview || item.dataUrl || item.path));
-  const content = String(note?.content || note?.title || '').trim();
-  const hasOnlyImages = files.length && attachments.every((item) => item?.kind === 'image');
-  return {
-    id: uid('rec'),
-    createdAt: Date.now(),
-    retentionDays: Number(settings?.retentionDays || 30),
-    type: files.length ? (hasOnlyImages ? 'image' : 'file') : 'text',
-    content: content || (hasOnlyImages ? '图片内容' : (files.length ? files.join('\n') : '收藏备份')),
-    preview: firstImage?.preview || firstImage?.dataUrl || (firstImage?.path ? `file:///${String(firstImage.path).replace(/\\/g, '/')}` : ''),
-    files,
-    sizeText: files.length ? `${files.length} 个附件` : '',
-    sourceNoteId: note?.id || '',
-    source: 'deleted-note-backup',
-  };
+async function changeNote(collection, action, id, patch, single = false) {
+  const result = await ipcRenderer.invoke('notes:change', { collection, action, id, patch, single });
+  invalidateCache();
+  return result;
 }
 
 contextBridge.exposeInMainWorld('nativeAPI', {
@@ -86,21 +59,12 @@ contextBridge.exposeInMainWorld('nativeAPI', {
   },
   async saveRecords(records) {
     const nextRecords = await ipcRenderer.invoke('records:save', records);
-    const data = await load();
-    data.records = nextRecords;
-    replaceCache(data);
+    invalidateCache();
     return nextRecords;
   },
-  async addRecord(record) {
-    const data = await load();
-    data.records.unshift({ id: uid('rec'), createdAt: Date.now(), retentionDays: Number(data.settings?.retentionDays || 30), ...record });
-    return (await save(data)).data.records;
-  },
-  async deleteRecord(id) {
-    const data = await load();
-    data.records = data.records.filter((item) => item.id !== id);
-    return (await save(data)).data.records;
-  },
+  addRecord: record => editRecords('add', record),
+  deleteRecord: id => editRecords('remove', [id]),
+  deleteRecords: ids => editRecords('remove', ids),
   async copyText(text) {
     return ipcRenderer.invoke('clipboard:copyText', String(text || ''));
   },
@@ -143,13 +107,13 @@ contextBridge.exposeInMainWorld('nativeAPI', {
     const data = await load();
     const item = { id: uid('cp'), ...project };
     data.noteProjects.push(item);
-    await save(data);
+    await save({ noteProjects: data.noteProjects });
     return item;
   },
   async updateNoteProject(id, patch) {
     const data = await load();
     data.noteProjects = data.noteProjects.map((item) => item.id === id ? { ...item, ...patch } : item);
-    return (await save(data)).data.noteProjects;
+    return (await save({ noteProjects: data.noteProjects })).data.noteProjects;
   },
   async deleteNoteProject(id) {
     const data = await load();
@@ -157,7 +121,7 @@ contextBridge.exposeInMainWorld('nativeAPI', {
     if (!remaining.length) return data.noteProjects;
     data.noteProjects = remaining;
     data.notes = data.notes.map((item) => item.projectId === id ? { ...item, projectId: remaining[0].id } : item);
-    return (await save(data)).data.noteProjects;
+    return (await save({ noteProjects: data.noteProjects, notes: data.notes })).data.noteProjects;
   },
   async getNotes() {
     return (await load()).notes;
@@ -165,67 +129,24 @@ contextBridge.exposeInMainWorld('nativeAPI', {
   async saveNotes(notes) {
     const data = await load();
     data.notes = Array.isArray(notes) ? notes : data.notes;
-    return (await save(data)).data.notes;
+    return (await save({ notes: data.notes })).data.notes;
   },
-  async addNote(note) {
-    const data = await load();
-    const nextOrder = Math.max(0, ...data.notes.filter((item) => item.projectId === note.projectId).map((item) => Number(item.order || 0))) + 1;
-    data.notes.unshift({ id: uid('note'), createdAt: Date.now(), order: nextOrder, ...note });
-    return (await save(data)).data.notes;
-  },
-  async updateNote(id, patch) {
-    const data = await load();
-    data.notes = data.notes.map((item) => item.id === id ? { ...item, ...patch } : item);
-    return (await save(data)).data.notes;
-  },
-  async deleteNote(id) {
-    const data = await load();
-    const current = data.notes.find((item) => item.id === id);
-    if (current) {
-      data.records = Array.isArray(data.records) ? data.records : [];
-      data.records.unshift(recordFromNoteBackup(current, data.settings));
-    }
-    data.notes = data.notes.filter((item) => item.id !== id);
-    return (await save(data)).data.notes;
-  },
+  addNote: note => changeNote('notes', 'add', '', note),
+  updateNote: (id, patch) => changeNote('notes', 'update', id, patch),
+  deleteNote: id => changeNote('notes', 'delete', id),
+  saveStickyEditor: (source, id, patch) => changeNote(source === 'sticky' ? 'stickyNotes' : 'notes',
+    id ? 'update' : 'add', id, patch, true),
   async getStickyNotes() {
     return (await load()).stickyNotes || [];
   },
   async saveStickyNotes(stickyNotes) {
     const data = await load();
     data.stickyNotes = Array.isArray(stickyNotes) ? stickyNotes : (data.stickyNotes || []);
-    return (await save(data)).data.stickyNotes || [];
+    return (await save({ stickyNotes: data.stickyNotes })).data.stickyNotes || [];
   },
-  async addStickyNote(note) {
-    const data = await load();
-    data.stickyNotes = data.stickyNotes || [];
-    const projectId = note.projectId || '';
-    const nextOrder = Math.max(0, ...data.stickyNotes.filter((item) => item.projectId === projectId).map((item) => Number(item.order || 0))) + 1;
-    data.stickyNotes.unshift({
-      id: uid('sticky'),
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      projectId,
-      order: nextOrder,
-      ...note,
-    });
-    return (await save(data)).data.stickyNotes || [];
-  },
-  async updateStickyNote(id, patch) {
-    const data = await load();
-    const current = (data.stickyNotes || []).find((item) => item.id === id);
-    const movedProject = patch.projectId && current && patch.projectId !== current.projectId;
-    const nextOrder = movedProject
-      ? Math.max(0, ...(data.stickyNotes || []).filter((item) => item.projectId === patch.projectId).map((item) => Number(item.order || 0))) + 1
-      : null;
-    data.stickyNotes = (data.stickyNotes || []).map((item) => item.id === id ? { ...item, ...patch, ...(nextOrder ? { order: nextOrder } : {}), updatedAt: Date.now() } : item);
-    return (await save(data)).data.stickyNotes || [];
-  },
-  async deleteStickyNote(id) {
-    const data = await load();
-    data.stickyNotes = (data.stickyNotes || []).filter((item) => item.id !== id);
-    return (await save(data)).data.stickyNotes || [];
-  },
+  addStickyNote: note => changeNote('stickyNotes', 'add', '', note),
+  updateStickyNote: (id, patch) => changeNote('stickyNotes', 'update', id, patch),
+  deleteStickyNote: id => changeNote('stickyNotes', 'delete', id),
   async getStickyProjects() {
     return (await load()).stickyProjects || [];
   },
@@ -234,13 +155,13 @@ contextBridge.exposeInMainWorld('nativeAPI', {
     data.stickyProjects = data.stickyProjects || [];
     const item = { id: uid('sp'), ...project };
     data.stickyProjects.push(item);
-    await save(data);
+    await save({ stickyProjects: data.stickyProjects });
     return item;
   },
   async updateStickyProject(id, patch) {
     const data = await load();
     data.stickyProjects = (data.stickyProjects || []).map((item) => item.id === id ? { ...item, ...patch } : item);
-    return (await save(data)).data.stickyProjects || [];
+    return (await save({ stickyProjects: data.stickyProjects })).data.stickyProjects || [];
   },
   async deleteStickyProject(id) {
     const data = await load();
@@ -249,13 +170,13 @@ contextBridge.exposeInMainWorld('nativeAPI', {
     if (!remaining.length) return projects;
     data.stickyProjects = remaining;
     data.stickyNotes = (data.stickyNotes || []).map((item) => item.projectId === id ? { ...item, projectId: remaining[0].id } : item);
-    return (await save(data)).data.stickyProjects || [];
+    return (await save({ stickyProjects: data.stickyProjects, stickyNotes: data.stickyNotes })).data.stickyProjects || [];
   },
   async reorderStickyNotes(projectId, orderedIds) {
     const data = await load();
     const orderMap = new Map(orderedIds.map((id, index) => [id, index + 1]));
     data.stickyNotes = (data.stickyNotes || []).map((item) => item.projectId === projectId && orderMap.has(item.id) ? { ...item, order: orderMap.get(item.id), updatedAt: Date.now() } : item);
-    return (await save(data)).data.stickyNotes || [];
+    return (await save({ stickyNotes: data.stickyNotes })).data.stickyNotes || [];
   },
   async reorderNotes(projectId, orderedIds) {
     const notes = await ipcRenderer.invoke('notes:reorder', projectId, orderedIds);
@@ -268,7 +189,7 @@ contextBridge.exposeInMainWorld('nativeAPI', {
   async saveInspirations(inspirations) {
     const data = await load();
     data.inspirations = Array.isArray(inspirations) ? inspirations : data.inspirations;
-    return (await save(data)).data.inspirations;
+    return (await save({ inspirations: data.inspirations })).data.inspirations;
   },
   async getInspirationCategories() {
     return (await load()).inspirationCategories || [];
@@ -278,50 +199,50 @@ contextBridge.exposeInMainWorld('nativeAPI', {
     const item = { id: uid('icat'), ...category };
     data.inspirationCategories = data.inspirationCategories || [];
     data.inspirationCategories.push(item);
-    await save(data);
+    await save({ inspirationCategories: data.inspirationCategories });
     return item;
   },
   async updateInspirationCategory(id, patch) {
     const data = await load();
     data.inspirationCategories = (data.inspirationCategories || []).map((item) => item.id === id ? { ...item, ...patch } : item);
-    return (await save(data)).data.inspirationCategories || [];
+    return (await save({ inspirationCategories: data.inspirationCategories })).data.inspirationCategories || [];
   },
   async deleteInspirationCategory(id) {
     const data = await load();
     data.inspirationCategories = (data.inspirationCategories || []).filter((item) => item.id !== id);
     data.inspirations = data.inspirations.map((item) => item.categoryId === id ? { ...item, categoryId: null, favorite: false, updatedAt: Date.now() } : item);
-    return (await save(data)).data.inspirationCategories || [];
+    return (await save({ inspirationCategories: data.inspirationCategories, inspirations: data.inspirations })).data.inspirationCategories || [];
   },
   async addInspiration(content, attachments = [], categoryId = null) {
     const data = await load();
     data.inspirations.push({ id: uid('idea'), content, attachments, categoryId: categoryId || null, expandedContent: '', favorite: !!categoryId, createdAt: Date.now(), updatedAt: Date.now() });
-    return (await save(data)).data.inspirations;
+    return (await save({ inspirations: data.inspirations })).data.inspirations;
   },
   async updateInspiration(id, content, expandedContent, attachments) {
     const data = await load();
     data.inspirations = data.inspirations.map((item) => item.id === id ? { ...item, content, expandedContent, ...(Array.isArray(attachments) ? { attachments } : {}), updatedAt: Date.now() } : item);
-    return (await save(data)).data.inspirations;
+    return (await save({ inspirations: data.inspirations })).data.inspirations;
   },
   async toggleInspirationFavorite(id) {
     const data = await load();
     data.inspirations = data.inspirations.map((item) => item.id === id ? { ...item, favorite: !item.favorite, updatedAt: Date.now() } : item);
-    return (await save(data)).data.inspirations;
+    return (await save({ inspirations: data.inspirations })).data.inspirations;
   },
   async moveInspiration(id, categoryId) {
     const data = await load();
     data.inspirations = data.inspirations.map((item) => item.id === id ? { ...item, categoryId: categoryId || null, favorite: !!categoryId, updatedAt: Date.now() } : item);
-    return (await save(data)).data.inspirations;
+    return (await save({ inspirations: data.inspirations })).data.inspirations;
   },
   async reorderInspirations(orderedIds) {
     const data = await load();
     const orderMap = new Map(orderedIds.map((id, index) => [id, index]));
     data.inspirations = [...data.inspirations].sort((a, b) => (orderMap.has(a.id) ? orderMap.get(a.id) : 9999) - (orderMap.has(b.id) ? orderMap.get(b.id) : 9999));
-    return (await save(data)).data.inspirations;
+    return (await save({ inspirations: data.inspirations })).data.inspirations;
   },
   async deleteInspiration(id) {
     const data = await load();
     data.inspirations = data.inspirations.filter((item) => item.id !== id);
-    return (await save(data)).data.inspirations;
+    return (await save({ inspirations: data.inspirations })).data.inspirations;
   },
   async getSettings() {
     return (await load()).settings;
@@ -335,8 +256,7 @@ contextBridge.exposeInMainWorld('nativeAPI', {
       invalidateCache();
       return result;
     }
-    const data = await load();
-    const result = await save({ ...data, settings: { ...data.settings, ...settings } });
+    const result = await save({ settings });
     if (!result.ok) return { ...result.data.settings, __error: result.reason };
     return result.data.settings;
   },
@@ -556,6 +476,17 @@ contextBridge.exposeInMainWorld('nativeAPI', {
   async createStickyNoteWindow(options = {}) {
     return ipcRenderer.invoke('sticky:create', options || {});
   },
+  onPrepareStickyNote(callback) {
+    ipcRenderer.on('sticky:prepareNote', async (_event, id, source) => {
+      let ready = false;
+      try { ready = !!(await callback(id, source)); }
+      catch { /* A normal load will retry with the requested note. */ }
+      ipcRenderer.send('sticky:prepared', ready);
+    });
+  },
+  getStickyNoteContext(id, source) {
+    return ipcRenderer.invoke('sticky:noteContext', id || '', source);
+  },
   getStickyDraftContext() {
     return ipcRenderer.invoke('sticky:draftContext');
   },
@@ -651,8 +582,14 @@ contextBridge.exposeInMainWorld('nativeAPI', {
       callback(packet);
     });
   },
-  getQuickSnapshot(version, firstPageSize) {
-    return ipcRenderer.invoke('quick:snapshot', version, firstPageSize);
+  onNoteRows(callback) {
+    ipcRenderer.on('native-note-rows', (_event, packet) => {
+      invalidateCache();
+      callback(packet);
+    });
+  },
+  getQuickSnapshot(version, firstPageSize, noteVersion) {
+    return ipcRenderer.invoke('quick:snapshot', version, firstPageSize, noteVersion);
   },
   onQuickRecords(callback) {
     ipcRenderer.on('quick:records', (_event, packet) => {
@@ -673,9 +610,13 @@ contextBridge.exposeInMainWorld('nativeAPI', {
       invalidateCache();
       callback();
     });
+    if (globalThis.location?.pathname.endsWith('/index.html')) ipcRenderer.send('main:dataReady');
   },
   onSettingsChanged(callback) {
-    ipcRenderer.on('settings:changed', (_event, settings) => callback(settings || {}));
+    ipcRenderer.on('settings:changed', (_event, settings) => {
+      invalidateCache();
+      callback(settings || {});
+    });
   },
   onMediaDownloadsChanged(callback) {
     ipcRenderer.on('media:downloadsChanged', (_event, payload) => callback(payload || {}));

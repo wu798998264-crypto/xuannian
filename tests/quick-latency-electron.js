@@ -24,8 +24,10 @@ const profile = process.argv[2];
 assert.equal(path.dirname(profile), os.tmpdir());
 assert(path.basename(profile).startsWith('xuannian-speed-'));
 app.setName('XuanNianQuickLatencyTest');
-app.setAppPath(path.resolve(__dirname,'..'));
-require('./isolate-media-probe')(profile);
+const bundle=process.env.XUANNIAN_TEST_BUNDLE||path.resolve(__dirname,'..');
+const baseline=process.env.XUANNIAN_PERF_BASELINE==='1';
+app.setAppPath(bundle);
+require('./isolate-media-probe')(profile,bundle,{stubWindowsClipboard:true});
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 const errors = [], handlers = new Map(), shortcuts = new Map(), counters = {};
 let lastCopy = '';
@@ -57,7 +59,7 @@ app.on('browser-window-created',(_,win)=>{
   win.webContents.on('preload-error',(_,p,e)=>errors.push(String(e)));
   win.webContents.on('render-process-gone',(_,info)=>errors.push(info.reason));
 });
-const windows = require('../src/application-window');
+const windows = require(path.join(bundle,'src/application-window'));
 const make = windows.createApplicationWindow;
 windows.createApplicationWindow = opts => make({...opts,show:false,opacity:0,focusable:false,skipTaskbar:true});
 const seed = '剪贴板长文本，输入与检索耗时测量。'.repeat(600).slice(0,10000);
@@ -65,7 +67,7 @@ const records = Array.from({length:500},(_,i)=>({id:'r'+i,content:i+seed+'尾部
 const notes = Array.from({length:1000},(_,i)=>({id:'n'+i,content:'示例收藏'+i,title:'收藏'+i,type:'text',projectId:'cp1',createdAt:Date.now(),order:i+1}));
 fs.writeFileSync(path.join(app.getPath('userData'),'xuannian-data.json'),JSON.stringify({records,notes,noteProjects:[{id:'cp1',name:'测试分类'}],settings:{theme:'light'}}));
 app.whenReady().then(()=>session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_,done)=>done({cancel:true})));
-require('../src/main');
+require(path.join(bundle,'src/main'));
 let pastes=0;
 ipcMain.removeHandler('quick:pasteToActiveTarget');
 ipcMain.handle('quick:pasteToActiveTarget',()=>{pastes++;return true});
@@ -89,6 +91,41 @@ async function verify(){
   const show=shortcut('X'),showDraft=shortcut('S');
   assert(show&&showDraft,[...shortcuts.keys()].join(','));
   const hide=()=>handlers.get('quick:hide')();
+  if(['1','rapid'].includes(process.env.XUANNIAN_PERF_CADENCE)){
+    const paced=process.env.XUANNIAN_PERF_CADENCE==='1';
+    if(paced){
+      await until(()=>read('state.records.length===500&&state.notes.length===1000'),'complete background load');
+      await until(()=>find('sticky',true),'prewarmed sticky');
+      await pause(800);
+    }
+    const samples=[],native=[],methods={};
+    for(const name of ['getBounds','setBounds','show','focus']){
+      const original=quick[name].bind(quick);
+      const values=methods[name]=[];
+      quick[name]=(...args)=>{
+        const start=performance.now();
+        try{return original(...args);}finally{values.push(performance.now()-start);}
+      };
+    }
+    const warmups=paced?2:1;
+    for(let i=0;i<12+warmups;i++){
+      const start=performance.now();
+      show();
+      const end=performance.now();
+      const current=await read('(()=>{const row=document.querySelector("#recordList [data-record]");return row?.getBoundingClientRect().height>0&&row.dataset.record==="r0";})()');
+      const laidOut=performance.now();
+      assert(quick.isVisible()&&current,'the first card must be readable');
+      if(i>=warmups){samples.push(laidOut-start);native.push(end-start);}
+      if(paced)await pause(90);
+      hide();
+      if(paced)await pause(260);
+    }
+    const calls=Object.fromEntries(Object.entries(methods).filter(([,v])=>v.length)
+      .map(([k,v])=>[k,stats(v.length>warmups?v.slice(warmups):v)]));
+    assert.deepEqual(errors,[]);
+    console.log('CADENCE_METRICS '+JSON.stringify({warmQuickMs:stats(samples),nativeShowMs:stats(native),calls}));
+    return;
+  }
   const warm=[],dirty=[],drafts=[],nativeShow=[],checks=[];
   const first=performance.now(); show();
   assert.equal(await ready(),'r0');
@@ -189,11 +226,13 @@ async function verify(){
   console.log('QUICK_INTEGRITY '+JSON.stringify({burst:burst.length,burstMs,combinedUpdates:1,temporaryDrafts:1,savedFavorites:2}));
   // In normal use the main window can also be on screen. Verify both consumers
   // receive the identical head row, and measure IPC time on the hotkey thread.
-  const foreground=[],dispatch=[],sentRows=[];
+  const foreground=[],dispatch=[],sentRows=[],sentNotes=[];
+  const fullLoads=counters['index.html:data:load']||0;
   const send=main.webContents.send.bind(main.webContents);
   main.webContents.send=(channel,...args)=>{
     const start=performance.now();
     const result=send(channel,...args);
+    if(channel==='native-note-rows')sentNotes.push(args[0].changed?.length??args[0].records?.length);
     if(channel.startsWith('native-clipboard-')){
       dispatch.push(performance.now()-start);
       sentRows.push(args[0].changed?.length??args[0].records?.length);
@@ -202,9 +241,17 @@ async function verify(){
   };
   main.showInactive();
   assert(main.isVisible());
-  main.webContents.send('native-data-refresh');
+  if(baseline)main.webContents.send('native-data-refresh');
   const mainHas=text=>main.webContents.executeJavaScript('state.records[0]?.content.startsWith('+JSON.stringify(text)+')');
   await until(()=>mainHas(saved.at(-1)),'main window sync');
+  await until(()=>main.webContents.executeJavaScript('state.notes.length===1002'),'main favorites sync');
+  if(!baseline){
+    assert.deepEqual(sentNotes,[2],'only the two new favorites cross the bridge on restore');
+    assert.deepEqual(sentRows,[39],'12 new rows, 24 copies and 3 saved drafts synchronize at once');
+    assert.equal(counters['index.html:data:load']||0,fullLoads,'restore must not reload the full vault');
+    console.log('MAIN_DELTA_OK '+JSON.stringify({rows:sentRows[0],notes:sentNotes[0],fullLoads:0}));
+  }
+  sentRows.length=dispatch.length=0;
   for(let i=0;i<8;i++){
     const marker='双窗口'+i+'：';
     await handlers.get('sticky:backupClipboard')({sender:main.webContents},{content:marker+seed,attachments:[]});

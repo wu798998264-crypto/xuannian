@@ -173,7 +173,80 @@ async function runLibraryFileAction(action, item) {
   }
 }
 
+// Keep live transfers mounted so their controls never jump. Completed rows
+// have a fixed height. The list itself remains the scroll container and the
+// full task model remains available for select-all, deletion and playback.
+let taskHistoryView = null;
+function paintTaskHistory(force = false) {
+  const view = taskHistoryView;
+  if (!view || !state.media.downloadsExpanded) return;
+  const { list, host, tasks, render } = view;
+  const height = matchMedia('(max-width:700px)').matches ? 61 : 67;
+  const resized = view.height !== height || view.viewport !== list.clientHeight;
+  // ResizeObserver runs after layout. Remember whether the *old* viewport
+  // ended on the last item, before the shorter viewport can hide it.
+  const keepEnd = resized && view.atEnd && list.scrollTop >= view.top - 1;
+  if (view.height !== height) {
+    const atEnd = keepEnd || list.scrollHeight - list.scrollTop - list.clientHeight < 2;
+    const row = (list.scrollTop - host.offsetTop) / view.height;
+    host.style.setProperty('--task-height', height + 'px');
+    host.style.height = (height * tasks.length) + 'px';
+    if (atEnd) list.scrollTop = list.scrollHeight;
+    else if (row > 0) list.scrollTop = host.offsetTop + row * height;
+  } else if (keepEnd) list.scrollTop = list.scrollHeight;
+  view.viewport = list.clientHeight;
+  view.top = list.scrollTop;
+  view.atEnd = list.scrollHeight - view.top - view.viewport < 2;
+  const top = Math.max(0, view.top - host.offsetTop);
+  const first = Math.floor(top / height);
+  const count = Math.ceil((list.clientHeight || 500) / height) + 1;
+  const overscan = 6;
+  if (!force && view.height === height && (first >= view.start + 2 || !view.start)
+    && (first + count <= view.end - 2 || view.end === tasks.length)) return;
+  const start = Math.max(0, Math.min(first - overscan, tasks.length - count));
+  const end = Math.min(tasks.length, first + count + overscan);
+  const windowElement = host.firstElementChild;
+  windowElement.style.top = (height * start) + 'px';
+  windowElement.innerHTML = tasks.slice(start, end).map(render).join('');
+  Object.assign(view, { start, end, height });
+  if (taskSelection.active) syncTaskCheckboxes(windowElement);
+}
+
+function mountDownloadTasks(list, pending, completed, render) {
+  const virtual = completed.length > 48;
+  const head = pending.map(render).join('');
+  const history = virtual ? '<div class="media-task-history"><div></div></div>' : completed.map(render).join('');
+  const html = head + (completed.length ? '<div class="media-task-section">最近完成</div>' + history : '')
+    || '<div class="media-download-empty">暂无下载任务</div>';
+  const changed = list._markup !== html;
+  const previousTop = list.scrollTop;
+  if (changed) {
+    list.innerHTML = html;
+    list._markup = html;
+  }
+  taskHistoryView = null;
+  if (virtual) {
+    const host = list.lastElementChild;
+    const height = matchMedia('(max-width:700px)').matches ? 61 : 67;
+    host.style.setProperty('--task-height', height + 'px');
+    host.style.height = (height * completed.length) + 'px';
+    taskHistoryView = { host, list, tasks: completed, render, height };
+  }
+  if (changed) list.scrollTop = previousTop;
+  if (virtual) paintTaskHistory(true);
+  else if (changed && taskSelection.active) syncTaskCheckboxes(list);
+}
+
 function bindMediaFileActions() {
+  const list = $('#mediaDownloadTaskList');
+  const refresh = () => {
+    if (taskHistoryView && state.media.downloadsExpanded) {
+      scheduleRenderFrame('task-history', () => paintTaskHistory());
+    }
+  };
+  list.addEventListener('scroll', refresh, { passive: true });
+  new ResizeObserver(refresh).observe(list);
+  matchMedia('(max-width:700px)').addEventListener('change', refresh);
   const audio = $('#mediaInlineAudio');
   for (const event of ['playing', 'pause', 'ended']) audio.addEventListener(event, syncMediaPlaybackButtons);
   for (const event of ['timeupdate', 'durationchange', 'loadedmetadata']) audio.addEventListener(event, updateMediaClock);
@@ -199,7 +272,7 @@ function bindMediaFileActions() {
   $('#mediaTaskSelectAll').addEventListener('click', () => {
     const complete = state.media.downloadTasks.filter(task => task.status === 'completed');
     taskSelection.ids = taskSelection.ids.size === complete.length ? new Set() : new Set(complete.map(task => task.id));
-    updateTaskSelection();
+    updateTaskSelection(complete);
   });
   $('#mediaTaskForget').addEventListener('click', () => removeSelectedTasks(true));
   $('#mediaTaskTrash').addEventListener('click', () => removeSelectedTasks(false));
@@ -227,8 +300,6 @@ function toggleSelectedTask(id) {
 
 function updateTaskSelection(completed = state.media.downloadTasks.filter(task => task.status === 'completed')) {
   const batch = taskSelection;
-  const ids = new Set(completed.map(task => task.id));
-  for (const id of batch.ids) if (!ids.has(id)) batch.ids.delete(id);
   if (!completed.length && !batch.busy) batch.active = false;
   $('#mediaTaskBatchStart').hidden = batch.active || !completed.length;
   $('#mediaDownloadClear').hidden = batch.active || !completed.length;
@@ -236,17 +307,32 @@ function updateTaskSelection(completed = state.media.downloadTasks.filter(task =
   $('#mediaTaskBatchCancel').disabled = batch.busy;
   $('#mediaTaskBatchBar').hidden = !batch.active;
   if (!batch.active) return;
-  const available = completed.filter(task => batch.ids.has(task.id) && task.path && task.available !== false).length;
+  let available = 0, selected = 0;
+  for (const task of completed) {
+    if (!batch.ids.has(task.id)) continue;
+    selected++;
+    if (task.path && task.available !== false) available++;
+  }
+  if (selected !== batch.ids.size) {
+    const ids = new Set(completed.map(task => task.id));
+    for (const id of batch.ids) if (!ids.has(id)) batch.ids.delete(id);
+  }
   $('#mediaTaskSelectionCount').textContent = '已选 ' + batch.ids.size + ' 项';
-  $('#mediaTaskSelectAll').textContent = batch.ids.size === ids.size ? '取消全选' : '全选';
+  $('#mediaTaskSelectAll').textContent = batch.ids.size === completed.length ? '取消全选' : '全选';
   $('#mediaTaskSelectAll').disabled = batch.busy;
   $('#mediaTaskTrash').disabled = batch.busy || !available;
   $('#mediaTaskTrash').textContent = batch.busy ? '处理中…' : '删除文件' + (available ? ' (' + available + ')' : '');
   $('#mediaTaskForget').disabled = batch.busy || !batch.ids.size;
-  for (const box of $$('[data-task-select]')) {
+  syncTaskCheckboxes($('#mediaDownloadTaskList'));
+}
+
+function syncTaskCheckboxes(root) {
+  const batch = taskSelection;
+  for (const box of root.querySelectorAll('[data-task-select]')) {
     const selected = batch.ids.has(box.dataset.taskSelect);
+    if (box.disabled !== batch.busy) box.disabled = batch.busy;
+    if (box.getAttribute('aria-checked') === String(selected)) continue;
     box.setAttribute('aria-checked', String(selected));
-    box.disabled = batch.busy;
     box.closest('.media-download-task').classList.toggle('is-selected', selected);
   }
 }

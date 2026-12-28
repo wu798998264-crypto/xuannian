@@ -119,7 +119,7 @@ async function verify(){
   win=new BrowserWindow({width:1180,height:780,frame:false,show:false,webPreferences:{preload,backgroundThrottling:false,contextIsolation:true}});
   win.webContents.on('render-process-gone',(_,info)=>errors.push(info.reason));
   win.webContents.on('preload-error',(_,file,error)=>errors.push(String(error)));
-  await win.loadFile(path.resolve(__dirname,'..','index.html'));
+  await win.loadFile(path.join(process.env.XUANNIAN_TEST_BUNDLE || path.resolve(__dirname, '..'), 'index.html'));
   await wait(120);
   await seed();
   assert.deepEqual(await run(()=>[filteredMediaItems('downloads').length,filteredMediaItems('favorites').length,mediaLocalKind('downloads'),mediaLocalKind('favorites')]),[13,9,'all','all']);

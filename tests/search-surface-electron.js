@@ -124,9 +124,73 @@ async function verify() {
   },q);
   const waitResults=q=>until(()=>run(value=>{
     const s=state.fileSearch;
-    if(s.engineStatus==='error')throw Error(s.message);
+    if(s.engineStatus==='error')return {failed:true,message:s.message};
     return s.engineStatus==='ready' && s.query===value && s.results.length>0 && !!document.querySelector('.file-row');
-  },q),'rows',live?60000:10000);
+  },q),'rows',live?60000:10000).then(result=>assert(!result.failed,result.message));
+  if(live&&process.argv.includes('--paired')){
+    // The controller alternates the order of the same two real filename
+    // lookups between isolated app instances. Only accept fixed fixture IDs.
+    const pairing=path.resolve(process.env.XUANNIAN_PAIR_ROOT);
+    const side=process.env.XUANNIAN_PAIR_ROLE;
+    assert.equal(path.dirname(pairing),path.resolve(os.tmpdir()));
+    assert(path.basename(pairing).startsWith('xn-paired-index-'));
+    assert(['old','current'].includes(side));
+    const signal=(key,value)=>fs.writeFileSync(path.join(pairing,key),JSON.stringify(value),{flag:'wx'});
+    const waitSignal=key=>until(()=>fs.existsSync(path.join(pairing,key)),key,28000);
+    await until(()=>run(()=>state.fileSearch.engineStatus==='ready'),'ready for paired queries');
+    signal(side+'-ready',true);
+    await waitSignal(side==='current'?'old-ready':'current-ready');
+    for(let k=0;k<22;k++){
+      const first=k%4===1||k%4===2?'current':'old';
+      const turn=2*k+Number(first!==side);
+      if(turn>0)await waitSignal('step-'+(turn-1));
+      const term=k%2===0?'xuannian-logo-256.png':'XuanNian-9.3.4-Setup.exe';
+      const result=await run(async value=>{
+        const input=document.querySelector('#fileSearchInput'), list=document.querySelector('#fileResultList');
+        const original=api.searchFiles;
+        let sent,received;
+        api.searchFiles=async(...args)=>{
+          sent=performance.now();
+          const result=await original(...args);
+          received=performance.now();
+          return result;
+        };
+        try{
+          return await new Promise((resolve,reject)=>{
+            let start;
+            const observer=new MutationObserver(()=>{
+              const stateNow=state.fileSearch;
+              if(stateNow.query!==value)return;
+              if(stateNow.engineStatus==='error'){
+                observer.disconnect();clearTimeout(timer);reject(Error(stateNow.message));return;
+              }
+              if(!received||stateNow.engineStatus!=='ready'||!stateNow.results.length)return;
+              const first=list.querySelector('.file-row');
+              if(!first?.getBoundingClientRect().height)return;
+              const end=performance.now();
+              observer.disconnect();clearTimeout(timer);
+              resolve({count:stateNow.results.length,rendered:list.querySelectorAll('.file-row').length,
+                namesMatch:stateNow.results.every(item=>item.name.toLowerCase().includes(value.toLowerCase())),
+                paths:stateNow.results.map(item=>item.path),engineMs:stateNow.elapsedMs,
+                uiMs:end-start,dispatchMs:sent-start,bridgeMs:received-sent,layoutMs:end-received});
+            });
+            const timer=setTimeout(()=>{observer.disconnect();reject(Error('No new result page'));},15000);
+            observer.observe(document.querySelector('#searchView'),{subtree:true,childList:true,attributes:true,characterData:true});
+            input.value=value;start=performance.now();
+            input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}));
+          });
+        }finally{api.searchFiles=original;}
+      },term);
+      assert(result.namesMatch&&result.count&&result.rendered);
+      for(const file of result.paths)fs.accessSync(file,fs.constants.R_OK);
+      delete result.paths;
+      for(const key of ['uiMs','dispatchMs','bridgeMs','layoutMs'])result[key]=+result[key].toFixed(2);
+      signal('step-'+turn,{k,side,first,result});
+      console.log('PAIR_RESULT',k,side,result.uiMs,result.engineMs);
+    }
+    assert.deepEqual(errors,[]);
+    return;
+  }
   if(live){
     const q=process.env.XUANNIAN_LIVE_QUERY || 'xuannian-logo-256.png';
     for(const term of [q,'XuanNian-9.3.4-Setup.exe',q]){
@@ -139,10 +203,14 @@ async function verify() {
           namesMatch:s.results.every(row=>row.name.toLowerCase().includes(value.toLowerCase())),
           paths:s.results.map(row=>row.path),engineMs:s.elapsedMs};
       },term);
-      const readable=metrics.paths.filter(p=>fs.existsSync(p)).length;
+      const uiMs=Date.now()-start;
+      const readable=metrics.paths.filter(p=>{
+        try { fs.accessSync(p, fs.constants.R_OK); return true; }
+        catch { return false; }
+      }).length;
       delete metrics.paths;
       assert(metrics.namesMatch && metrics.rendered>0 && readable>0);
-      console.log('LIVE_SEARCH_OK',JSON.stringify({...metrics,readable,uiMs:Date.now()-start}));
+      console.log('LIVE_SEARCH_OK',JSON.stringify({...metrics,readable,uiMs}));
     }
   } else {
     await enter('前一个词');await pause(140);await enter('山川');
@@ -231,13 +299,24 @@ async function verify() {
       const cleared=s.engineStatus==='checking'&&!s.results.length&&!document.querySelector('#fileResultList .file-row');
       await settle();
       const changedWhileChecking=retained&&cleared&&s.query==='新词'&&!s.results.length&&words.at(-1)[0]==='新词';
+      type('明');await settle();
+      const liveSearch=api.searchFiles;
+      api.searchFiles=async()=>({status:'error',message:'测试索引超时',results:[]});
+      type('明');
+      for(let i=0;i<80&&s.engineStatus!=='error';i++)await wait(10);
+      const timeoutPreview=s.engineStatus==='error'&&s.previewOnly&&s.results.length===2
+        &&document.querySelectorAll('#fileResultList .file-row').length===2
+        &&document.querySelector('#fileSearchSummary').textContent.includes('上次结果');
+      api.searchFiles=liveSearch;
+      document.querySelector('#retryFileSearch').click();await settle();
+      const recovered=!s.previewOnly&&s.results.length===2&&!document.querySelector('#retryFileSearch');
       const key=fileSearchKey(s,'明');
       recentFileSearches.get(key).at-=31000;
       const beforeExpiry=previewFileResults(s,'明');
       const expired=!recentFileSearches.has(key)&&beforeExpiry.length<3;
       for(let n=0;n<25;n++)rememberFileResults({...s,query:'测试'+n,results:[sample('测试'+n)]});
       const bounded=recentFileSearches.size<=16;
-      return {once,narrow,stable,back,refreshed,typed,sorted,syntax,separate,folder,revisit,changedWhileChecking,expired,bounded};
+      return {once,narrow,stable,back,refreshed,typed,sorted,syntax,separate,folder,revisit,changedWhileChecking,timeoutPreview,recovered,expired,bounded};
     });
     assert(Object.values(checks).every(Boolean),JSON.stringify(checks));
     console.log('SEARCH_PREVIEW_OK',checks);
@@ -252,4 +331,4 @@ function finish(code) {
   app.exit(code);
 }
 verify().then(()=>finish(0),e=>{console.error(e);finish(1)});
-setTimeout(()=>finish(2),115000).unref();
+setTimeout(()=>finish(2),process.argv.includes('--paired')?260000:115000).unref();

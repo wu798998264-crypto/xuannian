@@ -3,6 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { app, BrowserWindow, nativeImage } = require('electron');
+const bundle = process.env.XUANNIAN_TEST_BUNDLE || path.resolve(__dirname, '..');
 
 // The probe can outlive a terminated shell during local automation. Ignore the
 // closed output pipe instead of surfacing a false application-error dialog.
@@ -47,7 +48,11 @@ async function collectRendererHeap(window) {
 
 async function run() {
   await app.whenReady();
-  const thumbnailSource = path.resolve(__dirname, '..', 'src', 'xuannian-logo-256.png');
+  // The Windows shell only accepts real filesystem items. Extract the same
+  // packaged sample bytes to the isolated profile before requesting a native
+  // thumbnail, as a file in an ASAR is visible only to Electron.
+  const thumbnailSource = path.join(tempDirectory, 'xuannian-logo-256.png');
+  fs.writeFileSync(thumbnailSource, fs.readFileSync(path.join(bundle, 'src', 'xuannian-logo-256.png')));
   const systemThumbnail = await nativeImage.createThumbnailFromPath(thumbnailSource, { width: 96, height: 64 });
   assert(!systemThumbnail.isEmpty(), 'Electron system thumbnail service should load a local PNG');
   const thumbnailDataUrl = systemThumbnail.toDataURL();
@@ -57,7 +62,7 @@ async function run() {
     height: 180,
     webPreferences: { backgroundThrottling: false, contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  await mediaProbeWindow.loadFile(path.resolve(__dirname, '..', 'src', 'video-thumbnail.html'));
+  await mediaProbeWindow.loadFile(path.join(bundle, 'src', 'video-thumbnail.html'));
   const decodedImageDataUrl = await mediaProbeWindow.webContents.executeJavaScript(
     `window.captureImageThumbnail(${JSON.stringify(require('url').pathToFileURL(thumbnailSource).href)},96,64,3200)`,
     true,
@@ -91,7 +96,7 @@ async function run() {
   window.webContents.on('console-message', ({ level, message }) => {
     if (level >= 2 && !String(message).includes('Electron Security Warning')) rendererErrors.push(message);
   });
-  await window.loadFile(path.join(__dirname, '..', 'index.html'));
+  await window.loadFile(path.join(bundle, 'index.html'));
   if (!mediaProbeWindow.isDestroyed()) mediaProbeWindow.destroy();
   await window.webContents.executeJavaScript(`
     (() => {
@@ -277,7 +282,10 @@ async function run() {
   assert.strictEqual(clipboardRoundTwo.delegatedClicks, true, 'clipboard rerenders must not attach per-card click closures');
   assert(clipboardRoundTwo.renderP95Ms < 80, `clipboard rerender p95 is too slow: ${clipboardRoundTwo.renderP95Ms}ms`);
   assert(clipboardHeapTwo <= clipboardHeapOne + 8 * 1024 * 1024, `clipboard heap kept growing after GC: ${clipboardHeapTwo - clipboardHeapOne} bytes`);
-  assert.deepStrictEqual(clipboardCompaction, { compacted: true, renderLimit: 60, recordNodes: 0 });
+  assert.equal(clipboardCompaction.compacted, true);
+  assert.equal(clipboardCompaction.recordNodes, 0);
+  assert(clipboardCompaction.renderLimit >= 20 && clipboardCompaction.renderLimit <= 30,
+    'the first page must fit an 820px test window without retaining a long hidden list');
   const clipboardBatchDeleteMetrics = await window.webContents.executeJavaScript(`
     (async()=>{
       const original={
@@ -2052,7 +2060,7 @@ async function run() {
     if (level >= 2 && !String(message).includes('Electron Security Warning')) rendererErrors.push(message);
   });
   const quickLoadStarted = Date.now();
-  await quickWindow.loadFile(path.join(__dirname, '..', 'quick.html'));
+  await quickWindow.loadFile(path.join(bundle, 'quick.html'));
   await waitForRenderer(quickWindow, "typeof state!=='undefined' && state.notes.length===10000");
   const quickLoadMs = Date.now() - quickLoadStarted;
   const quickMetrics = await quickWindow.webContents.executeJavaScript(`

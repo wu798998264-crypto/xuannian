@@ -1084,15 +1084,21 @@
       const select=$('#stickyProjectSelect');
       if(select) select.innerHTML=projectOptions(state.projectId);
     }
+    let noteRequest=0;
     async function loadData(){
+      const request=++noteRequest;
       const quickNewSticky=state.source==='sticky' && !state.id;
       if(quickNewSticky&&api.getStickyDraftContext) return loadDraft();
       const useFavoriteData=quickNewSticky || state.source!=='sticky';
-      const [notes,projects,settings]=await Promise.all([
-        useFavoriteData ? (api.getNotes?.() || []) : (api.getStickyNotes?.() || []),
-        useFavoriteData ? (api.getNoteProjects?.() || []) : (api.getStickyProjects?.() || []),
-        api.getSettings(),
-      ]);
+      const context=await api.getStickyNoteContext?.(state.id,state.source);
+      const [notes,projects,settings]=context
+        ? [context.note?[context.note]:[],context.projects,context.settings]
+        : await Promise.all([
+          useFavoriteData ? (api.getNotes?.() || []) : (api.getStickyNotes?.() || []),
+          useFavoriteData ? (api.getNoteProjects?.() || []) : (api.getStickyProjects?.() || []),
+          api.getSettings(),
+        ]);
+      if(request!==noteRequest||state.saving) return;
       state.notes=notes;
       state.projects=projects;
       applySettings(settings||{});
@@ -1143,15 +1149,16 @@
           return;
         }
         const saveAsCollection=state.source!=='sticky' || (!state.id && !isTemporarySticky);
-        if(saveAsCollection){
-          if(state.id) state.notes=await api.updateNote(state.id,payload);
-          else state.notes=await api.addNote(payload);
-          state.source='note';
+        const source=saveAsCollection?'note':'sticky';
+        if(api.saveStickyEditor){
+          state.note=await api.saveStickyEditor(source,state.id,payload);
+          state.notes=[state.note];
         }else{
-          if(state.id) state.notes=await api.updateStickyNote(state.id,payload);
-          else state.notes=await api.addStickyNote(payload);
+          if(saveAsCollection) state.notes=state.id?await api.updateNote(state.id,payload):await api.addNote(payload);
+          else state.notes=state.id?await api.updateStickyNote(state.id,payload):await api.addStickyNote(payload);
+          state.note=state.id?state.notes.find(item=>item.id===state.id):state.notes[0];
         }
-        state.note=state.id?state.notes.find(item=>item.id===state.id):state.notes[0];
+        state.source=source;
         state.id=state.note?.id||state.id;
         state.text=state.note?.content||'';
         state.attachments=[...(state.note?.attachments||[])];
@@ -1453,6 +1460,18 @@
         '.sticky-window .edit-attachments',
         '.sticky-window .body',
       ],
+    });
+    api.onPrepareStickyNote?.(async(id,source)=>{
+      // Only the unused, hidden draft receives this message. Keep even
+      // an unexpected partially typed editor intact.
+      if(!id||state.id||state.saving||state.temporarySaved||state.text||state.attachments.length||$('#textInput')?.value) return false;
+      ++draftRequest;
+      Object.assign(state,{id,source,edit:false,editBaseline:'',projectId:'',fitApplied:false});
+      const url=new URL(location.href);
+      url.search=new URLSearchParams({id,edit:'0',source}).toString();
+      history.replaceState(null,'',url);
+      await loadData();
+      return state.note?.id===id&&!state.edit&&!!$('#editBtn')&&$('#body').offsetHeight>0;
     });
     api.onStickyLimit?.(message=>toast(message));
     api.onDataRefresh?.(()=>loadData());

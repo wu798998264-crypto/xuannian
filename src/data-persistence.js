@@ -64,6 +64,23 @@ function createBackupSync(file) {
   }
 }
 
+// writev may finish part way through a buffer (including on a volume with
+// little free space). Never sync or promote the file until every byte landed.
+async function writeChunks(handle, chunks) {
+  let index = 0;
+  let offset = 0;
+  while (index < chunks.length) {
+    const batch = chunks.slice(index, index + 512);
+    if (offset) batch[0] = batch[0].subarray(offset);
+    const { bytesWritten } = await handle.writev(batch);
+    if (!(bytesWritten > 0)) throw Error('Incomplete record journal write');
+    offset += bytesWritten;
+    while (index < chunks.length && offset >= chunks[index].length) {
+      offset -= chunks[index++].length;
+    }
+  }
+}
+
 async function writeJsonAtomic(file, serialized, options = {}) {
   const target = path.resolve(file);
   const temp = temporaryPath(target);
@@ -71,7 +88,8 @@ async function writeJsonAtomic(file, serialized, options = {}) {
   let handle;
   try {
     handle = await fs.promises.open(temp, 'wx');
-    await handle.writeFile(serialized, 'utf8');
+    if (Array.isArray(serialized)) await writeChunks(handle, serialized);
+    else await handle.writeFile(serialized, 'utf8');
     await handle.sync();
     await handle.close();
     handle = null;
@@ -195,7 +213,17 @@ class CoalescedAtomicJsonWriter {
         const job = this.pending;
         this.pending = null;
         try {
-          await Promise.all(job.targets.map((target) => writeJsonAtomic(target, job.serialized)));
+          const bytes = typeof job.serialized === 'function' ? await job.serialized() : job.serialized;
+          // If one destination fails, its sibling may still be renaming a
+          // large file. Finish the entire revision before starting the next
+          // one, or that late rename could overwrite newer records.
+          if (job.targets.length === 1) {
+            await writeJsonAtomic(job.targets[0], bytes);
+          } else {
+            const results = await Promise.allSettled(job.targets.map(target => writeJsonAtomic(target, bytes)));
+            const failure = results.find(result => result.status === 'rejected');
+            if (failure) throw failure.reason;
+          }
           this.writeCount += 1;
           this.persistedSequence = job.sequence;
           this.lastFailure = null;

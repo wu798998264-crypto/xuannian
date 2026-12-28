@@ -510,13 +510,17 @@ async function scanMediaDirectory(directory, favorite = false, limit = 2500, opt
 async function listMediaFiles(verifiedDownloads, favoriteDirectory, options = {}) {
   // A shared download folder is never a source of truth. Only favorites are
   // folder-based. Cache that scan separately from the completion registry.
-  const downloads = Array.isArray(verifiedDownloads) ? verifiedDownloads.filter(item => item.location === 'downloads') : [];
   const cacheKey = normalizedPathKey(favoriteDirectory);
   const cached = mediaFilesCache.get(cacheKey);
   const now = Date.now();
   const favorites = !options.force && cached && cached.expiresAt > now
     ? cached.value : await scanMediaDirectory(favoriteDirectory, true, 2500, options);
-  if (favorites !== cached?.value) mediaFilesCache.set(cacheKey, { value: favorites, expiresAt: now + MEDIA_LIST_CACHE_TTL_MS });
+  // Only the registry supplies immutable, already verified download arrays.
+  // Either a new verification or an expired favorite scan invalidates the join.
+  const entry = favorites === cached?.value ? cached : { value: favorites, expiresAt: now + MEDIA_LIST_CACHE_TTL_MS };
+  if (entry !== cached) mediaFilesCache.set(cacheKey, entry);
+  if (options.reuseVerified && entry.verified === verifiedDownloads && entry.items) return entry.items;
+  const downloads = Array.isArray(verifiedDownloads) ? verifiedDownloads.filter(item => item.location === 'downloads') : [];
   const favoriteKeys = new Set(favorites.map((item) => normalizedPathKey(item.path)));
   const favoriteSignatures = new Set(favorites.map((item) => `${String(item.name || '').toLowerCase()}\n${Number(item.size || 0)}`));
   const seen = new Set();
@@ -531,6 +535,10 @@ async function listMediaFiles(verifiedDownloads, favoriteDirectory, options = {}
     items.push({ ...item, favorite: item.favorite || favoriteKeys.has(key) || favoriteSignatures.has(signature) });
   }
   const value = items.sort((left, right) => Number(right.modifiedAt || 0) - Number(left.modifiedAt || 0));
+  if (options.reuseVerified) {
+    entry.verified = verifiedDownloads;
+    entry.items = value;
+  }
   return value;
 }
 

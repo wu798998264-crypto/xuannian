@@ -110,7 +110,7 @@ async function runElectron(mode, archive, profile) {
   const childProcesses = require('node:child_process');
   const nativeExecFile = childProcesses.execFile;
   let macWriteRequest;
-  require('./isolate-media-probe')(profile, bundle);
+  require('./isolate-media-probe')(profile, bundle, { stubWindowsClipboard: true });
   if (verifyMacFavoritePasteboard && process.env.GITHUB_ACTIONS === 'true') {
     const nativeClipboard = process.env.XUANNIAN_TEST_BUNDLE
       ? path.join(path.dirname(bundle), 'native/xuannian-file-clipboard')

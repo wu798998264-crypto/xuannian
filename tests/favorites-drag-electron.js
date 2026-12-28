@@ -27,16 +27,18 @@ assert(path.basename(profile).startsWith('xuannian-favorite-drag-'));
 app.setName('FavoriteDragProbe');
 app.disableHardwareAcceleration();
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
-require('./isolate-media-probe')(profile);
+const bundle = process.env.XUANNIAN_TEST_BUNDLE || path.resolve(__dirname, '..');
+app.setAppPath(bundle);
+require('./isolate-media-probe')(profile, bundle);
 const copies = [];
 clipboard.writeText = text => copies.push(text);
-const windows = require('../src/application-window');
+const windows = require(path.join(bundle, 'src/application-window'));
 const createWindow = windows.createApplicationWindow;
 windows.createApplicationWindow = options => createWindow({
   ...options, show:false, opacity:0, focusable:false, skipTaskbar:true,
   webPreferences:{ ...options.webPreferences, backgroundThrottling:false },
 });
-require('../src/main');
+require(path.join(bundle, 'src/main'));
 
 async function until(read, label, ms = 4000) {
   const deadline = Date.now() + ms;

@@ -84,11 +84,19 @@ const {
 } = require('./music-lyrics');
 const { writeVideoCover } = require('./media-cover');
 const { createFeed: createQuickRecordFeed } = require('./quick-records');
+const { createRecordEncoder } = require('./record-encoding');
+const { changeNote } = require('./note-changes');
+const encodeRecordSnapshot = createRecordEncoder();
 const { createMediaDownloads } = require('./media-downloads');
 const { physicalKey, prepareUpgradeCheckpoint } = require('./upgrade-checkpoint');
 
 let mainWindow;
 let mainRecordFeed = createQuickRecordFeed();
+let mainWindowDataReady = false;
+let pendingMainRefresh = '';
+let mainNotesDirty = false;
+let mainNoteFeed = createQuickRecordFeed();
+let quickNoteFeed = createQuickRecordFeed();
 let quickWindow;
 let quickWindowEditorMode = false;
 let quickWindowNormalBounds = null;
@@ -786,7 +794,7 @@ async function launchAppUpdate() {
     }
     return true;
   }
-  backupStartupData(storageFileForData(loadData()));
+  backupStartupData(storageFileForData(loadData({ clone: false })));
   isQuitting = true;
   autoUpdater.quitAndInstall(process.platform === 'win32', true);
   return isQuitting;
@@ -849,7 +857,7 @@ function showMainWindow() {
   mainWindow.focus();
   if (!mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.focus();
-    mainWindow.webContents.send('native-data-refresh');
+    flushMainWindowRefresh();
   }
 }
 
@@ -1365,7 +1373,7 @@ function registryStoragePaths() {
   }
 }
 
-function candidateUserDataFiles() {
+function candidateUserDataFiles(primaryFile, primary) {
   const appData = app.getPath('appData');
   const names = new Set([
     'xuannian',
@@ -1391,11 +1399,14 @@ function candidateUserDataFiles() {
   const dirs = new Set([app.getPath('userData')]);
   for (const name of names) dirs.add(path.join(appData, name));
   for (const registryPath of registryStoragePaths()) dirs.add(registryPath);
-  const primary = readDataJson(userDataFile(), null);
   const primaryStorage = primary?.settings?.storagePath;
   if (primaryStorage && path.isAbsolute(primaryStorage)) dirs.add(primaryStorage);
   for (const dir of [...dirs]) {
-    const data = readDataJson(path.join(dir, 'xuannian-data.json'), null);
+    // This synchronous scan only needs the storage path. Avoid reparsing
+    // the current vault for every startup check, including the common case
+    // where userData is already one of the named migration directories.
+    const file = path.join(dir, 'xuannian-data.json');
+    const data = file === primaryFile ? primary : readDataJson(file, null);
     const storagePath = data?.settings?.storagePath;
     if (storagePath && path.isAbsolute(storagePath)) dirs.add(storagePath);
   }
@@ -1417,8 +1428,8 @@ function protectUserDataOnStartup() {
   startupDataProtectionComplete = true;
   const primaryFile = userDataFile();
   const primaryResolved = physicalKey(path.dirname(primaryFile));
-  const candidates = [...new Set(candidateUserDataFiles().map((file) => path.resolve(file)))];
   const currentRaw = readDataJson(primaryFile, null);
+  const candidates = [...new Set(candidateUserDataFiles(primaryFile, currentRaw).map((file) => path.resolve(file)))];
   const migrationState = readJson(startupMigrationStateFile(), { version: 1, files: {} });
   const migratedFiles = migrationState && typeof migrationState.files === 'object' ? migrationState.files : {};
   const pendingCandidates = [];
@@ -1444,6 +1455,10 @@ function protectUserDataOnStartup() {
   if (!currentRaw || changed) {
     merged = applyRecordsJournal(merged);
     saveData(merged, { skipLocalizeAssets: true, sync: true, clone: false, preserveRecords: true });
+  } else {
+    // Reuse the validated primary on this synchronous startup path. A
+    // configured secondary vault and the journal still take precedence.
+    loadData({ primary: currentRaw, clone: false });
   }
   if (pendingCandidates.length) {
     writeJson(startupMigrationStateFile(), { version: 1, files: migratedFiles });
@@ -1502,7 +1517,7 @@ function handleGlobalMouseClick(hwnd, x, y) {
 }
 
 async function triggerScreenshotHotkey() {
-  const data = loadData();
+  const data = loadData({ clone: false });
   const result = await captureScreenshotToClipboard({
     forceInternal: true,
     hideWindow: !!data.settings?.hideWindowOnScreenshot,
@@ -2052,6 +2067,7 @@ function startQuickOutsideCloseWatcher() {
 
 function createQuickWindow() {
   quickRecordFeed = createQuickRecordFeed();
+  quickNoteFeed = createQuickRecordFeed();
   quickWindowDataDirty = false;
   quickWindowNeedsSnapshot = false;
   quickWindowRevision = dataRevision;
@@ -2161,7 +2177,10 @@ function showQuickWindow(targetHwnd = '') {
   const bounds = display.workArea;
   const x = Math.min(Math.max(point.x - Math.round(width / 2), bounds.x + 8), bounds.x + bounds.width - width - 8);
   const y = Math.min(Math.max(point.y - 80, bounds.y + 8), bounds.y + bounds.height - height - 8);
-  quickWindow.setBounds({ x, y, width, height });
+  const current = quickWindow.getBounds();
+  if (current.x !== x || current.y !== y || current.width !== width || current.height !== height) {
+    quickWindow.setBounds({ x, y, width, height });
+  }
   if (!quickWindow.webContents.isLoading()) flushQuickWindowRefresh();
   showQuickWindowPlatform(quickWindow);
   sendQuickWindow('quick:hotkey', hotkeyParts());
@@ -2442,9 +2461,46 @@ function scheduleStickyDraftPrewarm(delay = 180) {
   }, delay);
 }
 
+// A prepared, never-shown draft can also become a saved note. Claim it
+// synchronously and wait for the renderer to replace the editor before show.
+const preparingStickyWindows = new WeakSet();
+function openPreparedSticky(win, note, source, bounds) {
+  prewarmedStickyDraftWindow = null;
+  stickyDraftWindows.delete(win);
+  stickyNoteWindows.set(note.id, win);
+  preparingStickyWindows.add(win);
+  const contents = win.webContents;
+  const layout = initialStickyImageLayout(note, bounds);
+  if (layout) stickyAspectRatios.set(contents.id, layout);
+  win.setBounds(bounds, false);
+  notifyStickyPinState();
+  const show = () => {
+    preparingStickyWindows.delete(win);
+    if (win.isDestroyed() || stickyNoteWindows.get(note.id) !== win) return;
+    win.show();
+    win.moveTop();
+    win.focus();
+  };
+  const finish = (_event, ok) => {
+    clearTimeout(timer);
+    if (win.isDestroyed() || contents.isDestroyed()) return;
+    contents.ipc.removeListener('sticky:prepared', finish);
+    if (ok) return show();
+    // A window in the middle of a reload may miss the prepare message.
+    loadAppHtml(win, 'sticky.html', { query: { id: note.id, edit: '0', source } }).then(show);
+  };
+  const timer = setTimeout(() => finish(null, false), 1200);
+  win.once('closed', () => clearTimeout(timer));
+  contents.ipc.once('sticky:prepared', finish);
+  contents.send('sticky:prepareNote', note.id, source);
+  scheduleStickyDraftPrewarm(90);
+  return win;
+}
+
 function createStickyNoteWindow({ noteId = '', editNew = false, source = '', prewarm = false } = {}) {
   const existing = noteId ? stickyNoteWindows.get(noteId) : null;
   if (existing && !existing.isDestroyed()) {
+    if (preparingStickyWindows.has(existing)) return existing;
     existing.show();
     existing.setAlwaysOnTop(true);
     existing.moveTop();
@@ -2471,7 +2527,7 @@ function createStickyNoteWindow({ noteId = '', editNew = false, source = '', pre
   const point = screen.getCursorScreenPoint();
   const display = screen.getDisplayNearestPoint(point);
   const area = display.workArea;
-  const data = noteId ? loadData() : null;
+  const data = noteId ? loadData({ clone: false }) : null;
   const sourceNote = noteId ? data?.notes?.find((item) => item.id === noteId) : null;
   const sourceSticky = noteId ? data?.stickyNotes?.find((item) => item.id === noteId) : null;
   const noteSource = source || (sourceNote ? 'note' : 'sticky');
@@ -2480,6 +2536,12 @@ function createStickyNoteWindow({ noteId = '', editNew = false, source = '', pre
   const initialBounds = prewarm
     ? { width: size.width, height: size.height, x: area.x - size.width - 80, y: area.y - size.height - 80 }
     : stickyInitialBoundsForSize(size);
+  const prepared = prewarmedStickyDraftWindow;
+  if (note && !editNew && !prewarm && prepared && !prepared.isDestroyed() && !prepared.isVisible()
+    && !prepared.webContents.isDestroyed() && !prepared.webContents.isLoadingMainFrame()
+    && prepared.webContents.getURL().includes('/sticky.html?')) {
+    return openPreparedSticky(prepared, note, noteSource, initialBounds);
+  }
   const win = new BrowserWindow({
     width: initialBounds.width,
     height: initialBounds.height,
@@ -2572,6 +2634,10 @@ function focusStickyWindowByWebContents(webContents) {
 
 function createWindow() {
   mainRecordFeed = createQuickRecordFeed();
+  mainWindowDataReady = false;
+  pendingMainRefresh = '';
+  mainNotesDirty = false;
+  mainNoteFeed = createQuickRecordFeed();
   mainWindow = createApplicationWindow({
     skipTaskbar: false,
     minimizable: true,
@@ -2627,6 +2693,11 @@ function createWindow() {
     hideMainToTray();
   });
   mainWindow.on('minimize', notifyMainSuspend);
+  mainWindow.on('show', flushMainWindowRefresh);
+  mainWindow.on('restore', flushMainWindowRefresh);
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) mainWindowDataReady = false;
+  });
   if (process.platform === 'win32') {
     const showInTaskbar = () => {
       if (mainWindow.isDestroyed()) return;
@@ -6751,8 +6822,9 @@ function applyRecordsJournal(data) {
 
 function loadData(options = {}) {
   if (!options.localizeAssets && dataCache) return options.clone === false ? dataCache : cloneDataSnapshot(dataCache);
-  const base = readDataJson(userDataFile(), defaultData());
-  const data = readDataJson(storageFileForData(base), base);
+  const base = options.primary || readDataJson(userDataFile(), defaultData());
+  const storageFile = storageFileForData(base);
+  const data = storageFile === userDataFile() ? base : readDataJson(storageFile, base);
   const rawSettings = process.platform === 'darwin'
     ? macHotkeys.migrate(sanitizeSettings(data.settings))
     : sanitizeSettings(data.settings);
@@ -6802,11 +6874,31 @@ function withRecordRetention(record, settings = {}) {
   return { ...record, retentionDays: normalizeRetentionDays(settings.retentionDays) };
 }
 
+// Full text and file lists are immutable for the lifetime of a row. A reused
+// id with changed content has a new object and must get fresh metadata.
+const clipboardFacts = new WeakMap();
+function recordFacts(record) {
+  let facts = clipboardFacts.get(record);
+  if (facts) return facts;
+  const digest = String(record.clipboardDigest || '');
+  const match = digest.match(/:seq:(\d+)$/i);
+  const key = digest ? (match ? digest.slice(0, match.index) : digest) : fallbackRecordKey(record);
+  facts = { key, sequence: Number(match?.[1]) || 0 };
+  clipboardFacts.set(record, facts);
+  return facts;
+}
+
+function recordTextKey(record) {
+  const facts = recordFacts(record);
+  return facts.textDigest ??= textDigestForContent(record.content);
+}
+
 function burstDedupeClipboardKey(record) {
+  return record && typeof record === 'object' ? recordFacts(record).key : '';
+}
+
+function fallbackRecordKey(record) {
   if (!record) return '';
-  if (record.clipboardDigest) {
-    return String(record.clipboardDigest).replace(/:seq:\d+$/i, '');
-  }
   if (record.type === 'image' && record.imageHash) return `image:${record.imageHash}`;
   if (Array.isArray(record.files) && record.files.length) return `${record.type}:${record.files.join('|')}`;
   return `${record.type}:${String(record.content || record.preview || '').trim()}`;
@@ -6839,6 +6931,7 @@ function moveExistingClipboardRecordToTop(data, record, digest) {
   const existingIndex = key ? records.findIndex((item) => burstDedupeClipboardKey(item) === key) : -1;
   if (existingIndex < 0) {
     data.records = [nextRecord, ...withoutCompositeTextShadow(records)];
+    markUniqueTextInsertion(records, data.records, nextRecord);
     return false;
   }
   const existing = records[existingIndex];
@@ -6854,18 +6947,13 @@ function moveExistingClipboardRecordToTop(data, record, digest) {
   return true;
 }
 
-function clipboardSequenceFromRecord(record) {
-  const match = String(record?.clipboardDigest || '').match(/:seq:(\d+)$/i);
-  return match ? Number(match[1]) || 0 : 0;
-}
-
 function removeBurstDuplicateRecords(records = []) {
   const seen = new Map();
   const result = [];
   for (const record of records) {
-    const key = burstDedupeClipboardKey(record);
+    if (!record || typeof record !== 'object') continue;
+    const { key, sequence } = recordFacts(record);
     const createdAt = Number(record?.createdAt) || 0;
-    const sequence = clipboardSequenceFromRecord(record);
     const last = key ? seen.get(key) : null;
     if (key && last) {
       const sameSequence = sequence && last.sequence && sequence === last.sequence;
@@ -6882,12 +6970,18 @@ function removeBurstDuplicateRecords(records = []) {
 
 function removeCompositeTextShadowRecords(records = []) {
   const compositeTextRecords = new Map();
+  let earliest = Infinity;
+  let latest = -Infinity;
+  const lengths = new Set();
   for (const record of records) {
     if (!Array.isArray(record?.files) || !record.files.length) continue;
-    const digest = textDigestForContent(record.content);
+    const digest = recordTextKey(record);
     if (!digest) continue;
     const createdAt = Number(record.createdAt || record.updatedAt || 0);
     if (!createdAt) continue;
+    earliest = Math.min(earliest, createdAt);
+    latest = Math.max(latest, createdAt);
+    lengths.add(String(record.content || '').trim().length);
     const entries = compositeTextRecords.get(digest);
     if (entries) entries.push(createdAt);
     else compositeTextRecords.set(digest, [createdAt]);
@@ -6895,18 +6989,44 @@ function removeCompositeTextShadowRecords(records = []) {
   if (!compositeTextRecords.size) return records;
   return records.filter((record) => {
     if (record?.type !== 'text' && record?.type !== 'link') return true;
-    const digest = textDigestForContent(record.content);
-    if (!digest) return true;
     const createdAt = Number(record.createdAt || record.updatedAt || 0);
-    if (!createdAt) return true;
+    if (!createdAt || createdAt < earliest - 45000 || createdAt > latest + 45000) return true;
+    if (!lengths.has(String(record.content || '').trim().length)) return true;
+    const digest = recordTextKey(record);
+    if (!digest) return true;
     const entries = compositeTextRecords.get(digest);
     return !entries?.some((itemCreatedAt) => Math.abs(itemCreatedAt - createdAt) <= 45000);
   });
 }
 
+// A new, unmatched plain-text row cannot introduce a duplicate into an
+// already unique snapshot. Reuse that proof only until the first expiration.
+// Recopies, composites, imports and arbitrary replacements take the full path.
+const prunedRecords = new WeakMap();
+function markUniqueTextInsertion(previous, next, row) {
+  if ((row.type !== 'text' && row.type !== 'link') || row.files?.length || !row.createdAt) return;
+  const facts = prunedRecords.get(previous);
+  if (!facts || !facts.unique || next.length !== previous.length + 1) return;
+  const created = Number(row.createdAt);
+  if (!Number.isFinite(created)) return;
+  if (created <= facts.lastComposite + 45000 && facts.compositeLengths.has(String(row.content || '').trim().length)) return;
+  prunedRecords.set(next, {
+    ...facts,
+    expires: Math.min(facts.expires, created + recordRetentionDays(row) * 86400000),
+  });
+}
+
 function pruneSavedData(data) {
-  const next = { ...data, records: Array.isArray(data.records) ? [...data.records] : [] };
+  const next = { ...data, records: Array.isArray(data.records) ? data.records : [] };
   const now = Date.now();
+  const known = prunedRecords.get(next.records);
+  if (known?.unique && now <= known.expires) {
+    if (next.records.length > MAX_CLIPBOARD_RECORDS) {
+      next.records = next.records.slice(0, MAX_CLIPBOARD_RECORDS);
+      prunedRecords.set(next.records, known);
+    }
+    return next;
+  }
   next.records = removeCompositeTextShadowRecords(removeBurstDuplicateRecords(next.records))
     .filter((item) => {
       if (!item.createdAt) return true;
@@ -6914,6 +7034,19 @@ function pruneSavedData(data) {
       return Number(item.createdAt) >= cutoff;
     })
     .slice(0, MAX_CLIPBOARD_RECORDS);
+  const keys = new Set();
+  const facts = { expires: Infinity, lastComposite: -Infinity, compositeLengths: new Set(), unique: true };
+  for (const row of next.records) {
+    const key = recordFacts(row).key;
+    if (!key || keys.has(key)) facts.unique = false;
+    keys.add(key);
+    if (row.createdAt) facts.expires = Math.min(facts.expires, Number(row.createdAt) + recordRetentionDays(row) * 86400000);
+    if (row.files?.length) {
+      facts.lastComposite = Math.max(facts.lastComposite, Number(row.createdAt || row.updatedAt) || 0);
+      facts.compositeLengths.add(String(row.content || '').trim().length);
+    }
+  }
+  prunedRecords.set(next.records, facts);
   return next;
 }
 
@@ -6939,7 +7072,7 @@ function saveRecordsDataWithPersistence(data) {
     persistence: { ...(data.persistence || {}), recordsRevision: revision },
   });
   const targets = recordsJournalTargets(next);
-  const serialized = JSON.stringify({ version: 1, revision, records: next.records });
+  const serialized = encodeRecordSnapshot({ version: 1, revision, records: next.records });
   lastPreparedRecordsWrite = { targets, serialized };
   const persistence = recordsWriter.enqueue(targets, serialized);
   persistence.catch(() => {});
@@ -6969,7 +7102,7 @@ function saveDataWithPersistence(data, options = {}) {
   base.notes = repairedNotes.items;
   const persistent = options.skipLocalizeAssets ? base : localizePersistentContent(base);
   const next = options.preserveRecords ? persistent : pruneSavedData(persistent);
-  const serialized = JSON.stringify(next);
+  const serialized = options.sync ? JSON.stringify(next) : encodeRecordSnapshot(next);
   const targets = dataPersistenceTargets(next);
   lastPreparedDataWrite = { targets, serialized };
   let persistence;
@@ -7018,13 +7151,33 @@ async function flushDataWrites(timeoutMs = 5000) {
   }
 }
 
-function broadcastDataRefresh(data = null, options = {}) {
+function flushMainWindowRefresh() {
+  if ((!pendingMainRefresh && !mainNotesDirty) || !mainWindowDataReady || !mainWindow || mainWindow.isDestroyed()
+    || mainWindow.webContents.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) return;
+  // A queued durable write may finish after a newer capture. Always diff
+  // against the current cache, never against an earlier write's snapshot.
+  const latest = loadData({ clone: false });
+  if (pendingMainRefresh === 'all') {
+    mainRecordFeed.prime(latest.records);
+    mainNoteFeed.prime(latest.notes);
+    mainWindow.webContents.send('native-data-refresh');
+  } else {
+    if (pendingMainRefresh === 'records') {
+      mainWindow.webContents.send('native-clipboard-records', mainRecordFeed.read(latest.records));
+    }
+    if (mainNotesDirty) mainWindow.webContents.send('native-note-rows', mainNoteFeed.read(latest.notes));
+  }
+  pendingMainRefresh = '';
+  mainNotesDirty = false;
+}
+
+function broadcastDataRefresh(_data = null, options = {}) {
   dataRevision += 1;
-  // A queued durable write may finish after a newer capture.
-  const next = dataCache || data || loadData({ clone: false });
-  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed() && mainWindow.isVisible() && mainWindow.webContents !== options.excludeSender) {
-    if (options.recordsOnly) mainWindow.webContents.send('native-clipboard-records', mainRecordFeed.read(next.records));
-    else mainWindow.webContents.send('native-data-refresh');
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents !== options.excludeSender) {
+    if (options.notesOnly) mainNotesDirty = true;
+    else if (!options.recordsOnly) pendingMainRefresh = 'all';
+    else if (!pendingMainRefresh) pendingMainRefresh = 'records';
+    flushMainWindowRefresh();
   }
   scheduleQuickWindowWarmRefresh(options);
   if (!options.recordsOnly && options.notifySticky !== false) notifyStickyWindowsDataRefresh();
@@ -7434,7 +7587,7 @@ function appStorageRoot(data = null) {
 }
 
 function currentStorageRoot() {
-  return appStorageRoot(loadData());
+  return appStorageRoot(loadData({ clone: false }));
 }
 
 function exportFileNameStamp() {
@@ -8278,6 +8431,7 @@ function rememberCompositeTextSuppression(text, ttl = 30000) {
 }
 
 function isCompositeTextSuppressed(text) {
+  if (!compositeTextSuppressions.size) return false;
   const digest = textDigestForContent(text);
   if (!digest) return false;
   const now = Date.now();
@@ -8598,12 +8752,12 @@ function addClipboardRecord(record) {
   lastClipboardDigest = digest;
   rememberDigest(digest);
   if (!exists) {
-    data.records.unshift({
+    data.records = [{
       id: `rec_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`,
       createdAt: Date.now(),
       ...withRecordRetention(record, data.settings),
       clipboardDigest: digest,
-    });
+    }, ...data.records];
     const saved = saveRecordsData(data);
     sendDataChanged(saved);
   }
@@ -8612,9 +8766,7 @@ function addClipboardRecord(record) {
 
 function createOrdinaryStickyFromScreenshot(result, imageDigest = '') {
   if (!result?.path || !fs.existsSync(result.path)) return null;
-  const data = loadData();
-  data.stickyProjects = [];
-  data.stickyNotes = Array.isArray(data.stickyNotes) ? data.stickyNotes : [];
+  const data = loadData({ clone: false });
   const projectId = '';
   const note = {
     id: `sticky_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`,
@@ -8633,9 +8785,9 @@ function createOrdinaryStickyFromScreenshot(result, imageDigest = '') {
     sourceRecordDigest: imageDigest,
     ordinary: true,
   };
-  data.stickyNotes.unshift(note);
-  const saved = saveData(data, { skipLocalizeAssets: true });
-  sendDataChanged(saved);
+  const saved = saveData({ ...data, stickyProjects: [], stickyNotes: [note, ...data.stickyNotes] },
+    { skipLocalizeAssets: true, clone: false });
+  broadcastDataRefresh(saved, { notifySticky: false });
   showStickyNoteWindow({ noteId: note.id, source: 'sticky' });
   return note;
 }
@@ -8882,12 +9034,25 @@ app.on('will-quit', () => {
   }
 });
 
+ipcMain.on('main:dataReady', (event) => {
+  if (event.sender !== mainWindow?.webContents) return;
+  mainWindowDataReady = true;
+  flushMainWindowRefresh();
+});
+
 ipcMain.handle('data:load', (event) => {
   const data = loadData({ clone: false });
-  if (event?.sender && event.sender === mainWindow?.webContents) mainRecordFeed.prime(data.records);
+  if (!mainWindowDataReady && event?.sender && event.sender === mainWindow?.webContents) {
+    mainRecordFeed = createQuickRecordFeed();
+    mainRecordFeed.prime(data.records);
+    mainNoteFeed = createQuickRecordFeed();
+    mainNoteFeed.prime(data.notes);
+    pendingMainRefresh = '';
+    mainNotesDirty = false;
+  }
   return data;
 });
-ipcMain.handle('quick:snapshot', (event, version, firstPageSize) => {
+ipcMain.handle('quick:snapshot', (event, version, firstPageSize, noteVersion) => {
   if (!isQuickWindowUsable() || quickWindow.webContents !== event.sender) return null;
   const data = loadData({ clone: false });
   const meta = {
@@ -8905,19 +9070,53 @@ ipcMain.handle('quick:snapshot', (event, version, firstPageSize) => {
   quickWindowRevision = dataRevision;
   quickWindowDataDirty = false;
   quickWindowNeedsSnapshot = false;
-  return { ...meta, records, notes: data.notes };
+  if (!Number.isSafeInteger(noteVersion)) return { ...meta, records, notes: data.notes };
+  return { ...meta, records, notePacket: quickNoteFeed.read(data.notes, noteVersion) };
+});
+ipcMain.handle('sticky:noteContext', (event, id, source) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || !stickyWindows.has(win) || (id && stickyNoteWindows.get(id) !== win)) return null;
+  const data = loadData({ clone: false });
+  const sticky = source === 'sticky';
+  return {
+    settings: data.settings,
+    projects: (sticky ? data.stickyProjects : data.noteProjects).map(({ id, name }) => ({ id, name })),
+    note: (sticky ? data.stickyNotes : data.notes).find(item => item.id === id) || null,
+  };
 });
 ipcMain.handle('sticky:draftContext', () => {
   const data = loadData({ clone: false });
   return { settings: data.settings, projects: data.noteProjects.map(({ id, name }) => ({ id, name })) };
 });
+ipcMain.handle('notes:change', async (event, request) => {
+  const current = loadData({ clone: false });
+  const { data, id } = changeNote(current, request, localizeAttachment);
+  if (data !== current) {
+    const changedRecords = data.records !== current.records;
+    await saveDataDurable(data, { skipLocalizeAssets: true, clone: false, preserveRecords: !changedRecords });
+    // The editing window already receives its updated list. A deletion can
+    // also add a clipboard backup, in which case it needs both collections.
+    const skipSender = !changedRecords && (request.collection === 'notes' || request.single);
+    broadcastDataRefresh(null, {
+      excludeSender: skipSender ? event.sender : null,
+      notesOnly: !changedRecords && request.collection === 'notes',
+    });
+  }
+  const latest = loadData({ clone: false })[request.collection];
+  if (request.single) {
+    const item = latest.find(row => row.id === id);
+    if (!item) throw Error('便签已被移除，请刷新后重试');
+    return item;
+  }
+  return latest;
+});
 ipcMain.handle('notes:reorder', async (event, projectId, orderedIds) => {
   const data = loadData({ clone: false });
   if (!Array.isArray(orderedIds) || !orderedIds.length) return data.notes;
   const notes = applyNoteOrder(data.notes, projectId, orderedIds);
-  await saveDataDurable({ ...data, notes }, { skipLocalizeAssets: true, clone: false });
+  await saveDataDurable({ ...data, notes }, { skipLocalizeAssets: true, clone: false, preserveRecords: true });
   const latest = loadData({ clone: false });
-  broadcastDataRefresh(latest, { notifySticky: false, excludeSender: event.sender });
+  broadcastDataRefresh(latest, { notesOnly: true, notifySticky: false, excludeSender: event.sender });
   return latest.notes;
 });
 
@@ -8942,6 +9141,7 @@ ipcMain.handle('media:getConfig', () => ({
   ...mediaDirectories(),
   downloadHistory: mediaDownloads().history(),
 }));
+const mediaSnapshot = require('./media-snapshot').createMediaSnapshot();
 ipcMain.handle('media:listLocal', async (_event, options = {}) => {
   const directories = mediaDirectories();
   const listOptions = { force: options?.force === true };
@@ -8949,12 +9149,11 @@ ipcMain.handle('media:listLocal', async (_event, options = {}) => {
     mediaDownloads().list(listOptions),
     listMediaCollections(directories.favoritePath, listOptions),
   ]);
-  const items = await listMediaFiles(verified, directories.favoritePath, listOptions);
+  const items = await listMediaFiles(verified, directories.favoritePath, { ...listOptions, reuseVerified: true });
   return {
     ok: true,
     ...directories,
-    items,
-    availableTaskIds: verified.map(item => item.taskId),
+    ...mediaSnapshot(items, verified, listOptions.force ? undefined : options?.knownRevision),
     collections: { downloads: { audio: [], video: [], image: [] }, favorites: favoriteCollections },
   };
 });
@@ -9220,12 +9419,33 @@ ipcMain.handle('update:check', () => checkForAppUpdates());
 ipcMain.handle('update:download', () => downloadAppUpdate());
 ipcMain.handle('update:install', () => installAppUpdate());
 
+ipcMain.handle('records:edit', async (_event, action, value) => {
+  const current = loadData({ clone: false });
+  let records;
+  if (action === 'remove' && Array.isArray(value)) {
+    // Do not replace a busy clipboard with a renderer's earlier snapshot.
+    const ids = new Set(value);
+    records = current.records.filter(item => !ids.has(item.id));
+    if (records.length === current.records.length) return records;
+  } else if (action === 'add' && value && typeof value === 'object') {
+    const row = normalizeClipboardRecord({
+      id: 'rec_' + Date.now() + '_' + crypto.randomBytes(3).toString('hex'),
+      createdAt: Date.now(), retentionDays: normalizeRetentionDays(current.settings.retentionDays), ...value,
+    });
+    records = [row, ...current.records];
+  } else throw Error('无效的剪贴板修改');
+  await saveRecordsDataDurable({ ...current, records });
+  const latest = loadData({ clone: false });
+  sendDataChanged(latest);
+  return latest.records;
+});
+
 ipcMain.handle('records:save', async (_event, records = []) => {
-  const data = loadMutableData();
-  data.records = Array.isArray(records) ? records.map(normalizeClipboardRecord) : [];
-  const saved = await saveRecordsDataDurable(data);
-  sendDataChanged(saved);
-  return saved.records;
+  const data = loadData({ clone: false });
+  await saveRecordsDataDurable({ ...data, records: Array.isArray(records) ? records.map(normalizeClipboardRecord) : [] });
+  const latest = loadData({ clone: false });
+  sendDataChanged(latest);
+  return latest.records;
 });
 
 // Other windows can have an older snapshot. A settings edit must read the
@@ -9261,14 +9481,18 @@ ipcMain.handle('settings:save', (event, patch) => {
   return save;
 });
 
-ipcMain.handle('data:save', async (_event, data) => {
+ipcMain.handle('data:save', async (_event, changes) => {
   const current = loadData({ clone: false });
-  const incomingSettings = macShortcuts ? current.settings : { ...current.settings, ...sanitizeSettings(data.settings) };
-  const settingsChanged = JSON.stringify(incomingSettings) !== JSON.stringify(current.settings || {});
-  const stickyRefreshNeeded =
-    JSON.stringify(data.noteProjects || []) !== JSON.stringify(current.noteProjects || []) ||
-    JSON.stringify(data.stickyProjects || []) !== JSON.stringify(current.stickyProjects || []) ||
-    JSON.stringify(data.stickyNotes || []) !== JSON.stringify(current.stickyNotes || []);
+  // Only transfer the collection being edited. Settings and category changes
+  // must never write an older copy of the clipboard or unrelated favorites.
+  const fields = ['noteProjects', 'notes', 'stickyProjects', 'stickyNotes', 'inspirations', 'inspirationCategories'];
+  const changed = fields.filter(key => Array.isArray(changes?.[key]));
+  const data = { ...current };
+  for (const key of changed) data[key] = changes[key];
+  const incomingSettings = macShortcuts || !changes?.settings
+    ? current.settings : { ...current.settings, ...sanitizeSettings(changes.settings) };
+  const settingsChanged = incomingSettings !== current.settings && JSON.stringify(incomingSettings) !== JSON.stringify(current.settings);
+  const stickyRefreshNeeded = changed.some(key => ['noteProjects', 'notes', 'stickyProjects', 'stickyNotes'].includes(key));
   const hotkeysChanged =
     incomingSettings.quickMenuHotkey !== current.settings.quickMenuHotkey ||
     incomingSettings.screenshotHotkey !== current.settings.screenshotHotkey ||
@@ -9293,11 +9517,18 @@ ipcMain.handle('data:save', async (_event, data) => {
       return { ok: false, reason: '全盘查找快捷键已被其他软件占用，或与其他玄念快捷键重复，请换一个组合键。', data: current };
     }
   }
-  const saved = await saveDataDurable({ ...data, settings: incomingSettings }, { clone: false });
-  updateUninstallStoragePath(saved);
-  broadcastDataRefresh(saved, { notifySticky: stickyRefreshNeeded });
-  if (settingsChanged) notifySettingsChanged(saved.settings);
-  return { ok: true, data: saved };
+  const storageChanged = incomingSettings.storagePath !== current.settings.storagePath;
+  await saveDataDurable({ ...data, settings: incomingSettings }, {
+    clone: false, preserveRecords: true,
+    skipLocalizeAssets: !storageChanged && !changed.includes('notes') && !changed.includes('stickyNotes'),
+  });
+  const latest = loadData({ clone: false });
+  if (storageChanged) updateUninstallStoragePath(latest);
+  if (changed.length || storageChanged) broadcastDataRefresh(latest, { notifySticky: stickyRefreshNeeded || storageChanged });
+  if (settingsChanged) notifySettingsChanged(latest.settings);
+  const response = { settings: latest.settings };
+  for (const key of changed) response[key] = latest[key];
+  return { ok: true, data: response };
 });
 
 ipcMain.handle('settings:getOpenAtLogin', () => readOpenAtLogin());
@@ -9318,9 +9549,10 @@ ipcMain.handle('settings:setOpenAtLogin', (_event, enabled) => {
 ipcMain.handle('window:setAlwaysOnTop', (_event, enabled) => {
   alwaysOnTop = !!enabled;
   if (mainWindow) mainWindow.setAlwaysOnTop(alwaysOnTop);
-  const data = loadData();
-  data.settings.alwaysOnTop = alwaysOnTop;
-  saveData(data, { skipLocalizeAssets: true });
+  const data = loadData({ clone: false });
+  if (!!data.settings.alwaysOnTop !== alwaysOnTop) {
+    saveData({ ...data, settings: { ...data.settings, alwaysOnTop } }, { skipLocalizeAssets: true, clone: false });
+  }
   return alwaysOnTop;
 });
 
@@ -10066,7 +10298,7 @@ ipcMain.handle('file:getThumbnail', async (_event, filePath, requestedSize = {})
 ipcMain.handle('attachments:localizeForCopy', (_event, attachments = [], scope = 'notes') => {
   if (!Array.isArray(attachments)) return [];
   try {
-    const data = loadData();
+    const data = loadData({ clone: false });
     const targetScope = scope === 'sticky-notes' ? 'sticky-notes' : 'notes';
     return attachments.map((item) => localizeAttachment(item, data, targetScope));
   } catch {

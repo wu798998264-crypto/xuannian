@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <script>if(window.nativeAPI?.platform==='darwin') document.documentElement.classList.add('platform-mac');</script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>玄念9.3.11</title>
+  <title>玄念9.3.12</title>
   <link rel="icon" href="src/xuannian-logo-256.png" />
   <link rel="stylesheet" href="src/media-library.css" />
   <style>
@@ -220,6 +220,7 @@
     .file-search-meta{display:flex;align-items:center;gap:8px;min-height:34px;margin-bottom:10px}
     .file-search-meta .chips{margin:0}
     .file-search-summary{margin-left:auto;color:var(--muted);font-size:12px;font-weight:700;white-space:nowrap}
+    .file-search-summary button{padding:2px 0;border:0;font:inherit;background:none;color:inherit;text-decoration:underline;cursor:pointer}
     .file-results-shell{flex:1;min-height:0;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:8px;background:var(--panel);overflow:hidden}
     .file-grid{display:grid;grid-template-columns:minmax(210px,1.2fr) minmax(180px,1fr) 92px 142px 104px;align-items:center;column-gap:12px}
     .file-result-head{height:38px;flex:none;padding:0 12px;border-bottom:1px solid var(--line);background:var(--panel-soft);color:var(--muted);font-size:11px;font-weight:800;user-select:none}
@@ -1462,7 +1463,7 @@ const state = {
   view: 'clipboard',
   clipType: 'all',
   records: [],
-  clipboardRenderLimit: 60,
+  clipboardRenderLimit: initialClipboardLimit(),
   clipboardFilterCache: null,
   clipboardRenderSnapshot: null,
   clipboardBatchDelete: {active:false,selectedIds:new Set(),revision:0,busy:false},
@@ -1499,6 +1500,7 @@ const state = {
     debounceTimer:null,
     pendingKey:'',
     lastInputAt:-Infinity,
+    previewOnly:false,
     virtualEnd:-1,
     statusPollTimer:null,
     clickTimer:null,
@@ -1602,7 +1604,11 @@ const FILE_THUMBNAIL_PREFETCH_ROWS = 10;
 const FILE_THUMBNAIL_TIMEOUT_MS = 4500;
 const FILE_THUMBNAIL_RETRY_DELAYS_MS = Object.freeze([400,1200,2500,5000,10000,30000,60000]);
 const NOTE_ROW_HEIGHT = 146;
-const NOTE_WINDOW_SIZE = 64;
+// Keep enough rows to cover a large display plus a few wheel steps.
+function initialClipboardLimit(){
+  return Math.min(60,Math.max(20,Math.ceil(window.innerHeight/68)+10));
+}
+const NOTE_WINDOW_SIZE = 36;
 const NOTE_WINDOW_OVERSCAN = 8;
 const FILE_RESULT_ROW_HEIGHT = 58;
 const FILE_RESULT_WINDOW_SIZE = 32;
@@ -1884,7 +1890,7 @@ function createBrowserFallbackAPI(){
     async deleteInspiration(id){ const data=read(); data.inspirations=data.inspirations.filter(x=>x.id!==id); write(data); return data.inspirations; },
     async getSettings(){ return read().settings; },
     async saveSettings(settings){ const data=read(); data.settings={...data.settings,...settings}; write(data); return data.settings; },
-    async getUpdateState(){ return {status:'current',revision:0,currentVersion:'9.3.11',version:'',percent:0,message:'浏览器预览版不检查更新',portable:false,manualInstall:false,platform:'browser',supported:false,repositoryUrl:'https://github.com/wu798998264-crypto/xuannian'}; },
+    async getUpdateState(){ return {status:'current',revision:0,currentVersion:'9.3.12',version:'',percent:0,message:'浏览器预览版不检查更新',portable:false,manualInstall:false,platform:'browser',supported:false,repositoryUrl:'https://github.com/wu798998264-crypto/xuannian'}; },
     async checkForUpdates(){ return this.getUpdateState(); },
     async downloadUpdate(){ return this.getUpdateState(); },
     async installUpdate(){ return false; },
@@ -1933,7 +1939,8 @@ function createUnifiedAPI(nativeApi, fallback){
   if(!nativeApi) return fallback;
   return {
     getRecords: ()=> nativeApi.getRecords ? nativeApi.getRecords() : fallback.getRecords(),
-    saveRecords: (records)=> nativeApi.saveRecords ? nativeApi.saveRecords(records) : fallback.saveRecords(records),
+    saveRecords: (records,removedIds)=> Array.isArray(removedIds)&&nativeApi.deleteRecords
+      ? nativeApi.deleteRecords(removedIds) : (nativeApi.saveRecords ? nativeApi.saveRecords(records) : fallback.saveRecords(records)),
     addRecord: (record)=> nativeApi.addRecord ? nativeApi.addRecord(record) : fallback.addRecord(record),
     deleteRecord: (id)=> nativeApi.deleteRecord ? nativeApi.deleteRecord(id) : fallback.deleteRecord(id),
     copyText: (text)=> nativeApi.copyText ? nativeApi.copyText(text) : fallback.copyText(text),
@@ -2099,15 +2106,26 @@ async function init(){
     state.lastNativeRecordId=nextTopId;
     if(state.view==='clipboard'){
       const list=$('#clipboardList');
-      if(previousTopId!==nextTopId&&list&&list.scrollTop<220) state.clipboardRenderLimit=60;
+      if(previousTopId!==nextTopId&&list&&list.scrollTop<220) state.clipboardRenderLimit=initialClipboardLimit();
       renderClipboardFilters();
       renderClipboard();
     }
+  });
+  let noteVersion=0;
+  window.nativeAPI?.onNoteRows?.((packet)=>{
+    if(packet?.version<=noteVersion) return;
+    const rows=window.XuanNianQuickRecords.merge(state.notes,noteVersion,packet);
+    if(packet?.version) noteVersion=packet.version;
+    if(!rows){ requestApplicationDataRefresh(); return; }
+    state.notes=rows;
+    if(state.view==='notes') renderNotes();
+    if(state.view==='clipboard') renderClipboard();
   });
   let dataRefreshInFlight=false;
   let dataRefreshQueued=false;
   const refreshApplicationData=async()=>{
     const versionBeforeLoad=clipboardVersion;
+    const notesBeforeLoad=noteVersion;
     const [records,noteProjects,notes,stickyProjects,stickyNotes,inspirationCategories,inspirations] = await Promise.all([
       api.getRecords(),
       api.getNoteProjects(),
@@ -2119,7 +2137,7 @@ async function init(){
     ]);
     if(clipboardVersion===versionBeforeLoad) state.records=records;
     state.noteProjects=noteProjects;
-    state.notes=notes;
+    if(noteVersion===notesBeforeLoad) state.notes=notes;
     state.stickyProjects=stickyProjects;
     state.stickyNotes=stickyNotes;
     state.inspirationCategories=inspirationCategories;
@@ -2428,7 +2446,7 @@ function bindEvents(){
     action?.();
   });
   $('#clipboardSearch').addEventListener('input', ()=>{
-    state.clipboardRenderLimit=60;
+    state.clipboardRenderLimit=initialClipboardLimit();
     scheduleRenderFrame('clipboard-search', renderClipboard);
   });
   $('#noteSearch').addEventListener('input', ()=>{
@@ -2452,7 +2470,7 @@ function bindEvents(){
     }
   });
   $('#stickySearch').addEventListener('input', ()=>scheduleRenderFrame('sticky-search', renderStickyNotes));
-  $('#clearClipboardSearch').addEventListener('click', ()=>{ $('#clipboardSearch').value=''; state.clipboardRenderLimit=60; renderClipboard(); });
+  $('#clearClipboardSearch').addEventListener('click', ()=>{ $('#clipboardSearch').value=''; state.clipboardRenderLimit=initialClipboardLimit(); renderClipboard(); });
   $('#clearNoteSearch').addEventListener('click', ()=>{ $('#noteSearch').value=''; $('#noteList').scrollTop=0; state.noteVirtualStart=-1; renderNotes(); });
   $('#clearFileSearch')?.addEventListener('click',()=>{
     $('#fileSearchInput').value='';
@@ -2655,7 +2673,7 @@ function bindEvents(){
   });
   $('#clipboardFilters').addEventListener('click', (e)=>{
     const btn=e.target.closest('[data-type]'); if(!btn) return;
-    state.clipType=btn.dataset.type; state.clipboardRenderLimit=60; renderClipboardFilters(); renderClipboard();
+    state.clipType=btn.dataset.type; state.clipboardRenderLimit=initialClipboardLimit(); renderClipboardFilters(); renderClipboard();
   });
   $('#startClipboardBatchDelete')?.addEventListener('click',()=>startClipboardBatchDelete());
   $('#selectAllClipboardBatchDelete')?.addEventListener('click',toggleClipboardBatchSelectAll);
@@ -3507,6 +3525,13 @@ function renderFileSearch({keepRows=false}={}){
   const summary=$('#fileSearchSummary');
   if(!list || !head || !summary) return;
   const status=searchState.engineStatus;
+  if(status==='error'&&searchState.previewOnly&&searchState.results.length){
+    head.hidden=false;
+    summary.innerHTML='仅显示上次结果 · <button type="button" id="retryFileSearch">重试</button>';
+    $('#retryFileSearch').onclick=()=>scheduleFileSearch({immediate:true});
+    if(!keepRows||!list.querySelector('.file-row')) renderFileSearchResults();
+    return;
+  }
   if(['needs-initialization','initializing','indexing','checking','error','unsupported'].includes(status)){
     head.hidden=true;
     if(status==='needs-initialization'){
@@ -3730,6 +3755,9 @@ function scheduleFileSearch({immediate=false}={}){
   // An IME commit can emit compositionend, input and Enter together.
   if(query&&search.engineStatus==='searching'&&search.pendingKey===key
     &&(!immediate||!search.debounceTimer)) return;
+  const busy=search.engineStatus==='searching'&&!search.debounceTimer;
+  if(search.previewOnly&&search.engineStatus==='error') search.engineStatus='ready';
+  search.previewOnly=false;
   clearTimeout(search.debounceTimer);
   clearTimeout(search.clickTimer);
   search.debounceTimer=null;
@@ -3769,7 +3797,9 @@ function scheduleFileSearch({immediate=false}={}){
     }
   }
   const now=performance.now();
-  const delay=immediate?0:(query.length===1||now-search.lastInputAt<120?78:36);
+  // While a slow index is already searching, let adjacent keystrokes
+  // collapse into one request. A paste or IME commit is already complete.
+  const delay=immediate?0:(busy&&now-search.lastInputAt<160?60:now-search.lastInputAt<80?16:10);
   search.lastInputAt=now;
   search.debounceTimer=setTimeout(runFileSearch,delay);
 }
@@ -3795,7 +3825,10 @@ async function runFileSearch(){
   search.pendingKey='';
   search.engineStatus=result?.status==='canceled'?'ready':result?.status||'error';
   search.message=result?.message||'';
-  const rows=result?.status==='ready'&&Array.isArray(result.results)?result.results:[];
+  // Do not erase a matching page on a slow-index timeout or pass an old
+  // preview off as a fresh result. A new query always recomputes its rows.
+  search.previewOnly=result?.status==='error'&&search.results.length>0;
+  const rows=search.previewOnly?search.results:(result?.status==='ready'&&Array.isArray(result.results)?result.results:[]);
   const keepRows=rows.length>0&&sameFileResults(search.results,rows);
   if(!keepRows){
     const selected=search.results[search.selectedIndex]?.path;
@@ -3996,7 +4029,7 @@ function normalizeMediaDownloadHistory(items=[]){
 function setMediaTasksExpanded(expanded,restoreFocus=false){
   state.media.downloadsExpanded=!!expanded;
   $('.media-panels').inert=!!expanded;
-  if(!expanded){ taskSelection.active=false; taskSelection.ids.clear(); }
+  if(!expanded){ taskSelection.active=false; taskSelection.ids.clear(); taskHistoryView=null; }
   positionMediaTransport();
   renderMediaDownloadBubble();
   syncMediaBrowserBounds();
@@ -4106,14 +4139,7 @@ function renderMediaDownloadBubble(progressOnly=false){
       :canDrag&&isLibraryAudio(task)?localAudioButton(task,'data-task-play="'+escapeHtml(task.id)+'"'):'<span class="media-kind '+kind+'">'+mediaKindIcon(kind)+'</span>';
     return `<div class="media-download-task${choosing?' is-selectable':''}" draggable="${canDrag}" ${canDrag?'title="可拖到桌面、文件夹或聊天窗口，双击打开文件"':''} data-download-task-id="${escapeHtml(task.id)}"><div class="media-download-task-head">${leading}<div class="media-task-copy"><span class="media-download-task-name" title="${escapeHtml(task.name||'下载任务')}">${escapeHtml(task.name||'下载任务')}</span><span class="media-download-task-status">${escapeHtml(detail)}</span></div>${task.status==='downloading'?`<strong>${indeterminate?'':value+'%'}</strong>`:''}${pauseAction}${deleteAction}</div>${progress}</div>`;
   };
-  const markup=tasks.length?pending.map(renderTask).join('')+(completed.length?'<div class="media-task-section">最近完成</div>'+completed.map(renderTask).join(''):''):'<div class="media-download-empty">暂无下载任务</div>';
-  if(list._markup!==markup){
-    const pos=list.scrollTop;
-    list._markup=markup;
-    list.innerHTML=markup;
-    list.scrollTop=pos;
-    if(taskSelection.active) updateTaskSelection(completed);
-  }
+  mountDownloadTasks(list,pending,completed,renderTask);
 }
 
 function updateMediaDownloadTask(task){
@@ -5862,10 +5888,13 @@ async function readMediaLibrary({quiet,force}){
   state.media.loading=true;
   if(!quiet) renderMediaLists();
   try{
-    const result=await api.listLocalMedia({force:!!force || !quiet});
+    const result=await api.listLocalMedia({force:!!force || !quiet,knownRevision:state.media.loaded?state.media.libraryRevision:undefined});
     if(requestId!==state.media.requestId) return;
-    if(Array.isArray(result?.availableTaskIds)){
-      const available=new Set(result.availableTaskIds);
+    const reuse=result?.unchanged===true&&state.media.loaded&&result.revision===state.media.libraryRevision;
+    if(result?.unchanged&&!reuse) throw Error('无效的媒体库版本');
+    const availableIds=reuse?state.media.availableTaskIds:result?.availableTaskIds;
+    if(Array.isArray(availableIds)){
+      const available=new Set(availableIds);
       let changed=false;
       for(const task of state.media.downloadTasks){
         if(task.status!=='completed'||!task.path) continue;
@@ -5874,10 +5903,12 @@ async function readMediaLibrary({quiet,force}){
       }
       if(changed&&state.media.downloadsExpanded) renderMediaDownloadBubble();
     }
-    const next=Array.isArray(result?.items)?result.items:[];
+    const next=reuse?state.media.items:(Array.isArray(result?.items)?result.items:[]);
     if(mediaPlayback.item&&Array.isArray(result?.items)&&!next.some(item=>item.path===mediaPlayback.item.path)
-      &&!result.availableTaskIds?.includes(mediaPlayback.item.taskId)) stopLibraryAudio();
-    const unchanged=state.media.loaded&&next.length===state.media.items.length&&next.every((item,i)=>{
+      &&!availableIds?.includes(mediaPlayback.item.taskId)) stopLibraryAudio();
+    state.media.libraryRevision=result?.revision;
+    state.media.availableTaskIds=availableIds;
+    const unchanged=reuse||state.media.loaded&&next.length===state.media.items.length&&next.every((item,i)=>{
       const prev=state.media.items[i];
       return prev.path===item.path&&prev.taskId===item.taskId&&prev.kind===item.kind&&prev.modifiedAt===item.modifiedAt&&prev.size===item.size&&prev.name===item.name&&prev.location===item.location&&prev.collection===item.collection&&prev.favorite===item.favorite&&prev.lyrics===item.lyrics;
     });
@@ -6470,7 +6501,7 @@ async function confirmClipboardBatchDelete(){
   renderClipboardBatchActions();
   try{
     const selectedSet=new Set(selectedIds);
-    state.records=await api.saveRecords(state.records.filter(item=>!selectedSet.has(item.id)));
+    state.records=await api.saveRecords(state.records.filter(item=>!selectedSet.has(item.id)),selectedIds);
     batch.active=false;
     batch.selectedIds.clear();
     batch.revision+=1;
@@ -6487,14 +6518,32 @@ async function confirmClipboardBatchDelete(){
   }
 }
 
+// Rows are replaced by the feed, never edited in place. Preserve field
+// boundaries so a query cannot match text spanning two unrelated fields.
+const clipboardSearchText=new WeakMap();
+const noteSearchText=new WeakMap();
+function matchesLibraryText(index,item,fields,query){
+  if(!query) return true;
+  let values=index.get(item);
+  if(!values){
+    values=fields.map(field=>String(item[field]||'').toLowerCase());
+    index.set(item,values);
+  }
+  return values.some(text=>text.includes(query));
+}
+const clipboardFields=['content','sizeText'];
+const favoriteFields=['title','content','note'];
 function filteredRecords(){
   const q=$('#clipboardSearch').value.trim().toLowerCase();
   const source=state.records;
   const key=`${state.clipType}\n${q}`;
   if(state.clipboardFilterCache?.source===source&&state.clipboardFilterCache.key===key) return state.clipboardFilterCache.items;
-  const items=source.filter(r=> state.clipType==='all' || r.type===state.clipType)
-    .filter(r=> !q || (r.content||'').toLowerCase().includes(q) || (r.sizeText||'').toLowerCase().includes(q));
-  state.clipboardFilterCache={source,key,items};
+  const last=state.clipboardFilterCache;
+  const narrow=last?.source===source&&last.type===state.clipType&&q.startsWith(last.query);
+  const candidates=narrow?last.items:source;
+  const items=candidates.filter(r=>(state.clipType==='all'||r.type===state.clipType)
+    &&matchesLibraryText(clipboardSearchText,r,clipboardFields,q));
+  state.clipboardFilterCache={source,key,items,type:state.clipType,query:q};
   return items;
 }
 
@@ -6542,7 +6591,7 @@ function releaseVideoThumbnailResources(root=document){
   });
 }
 function resetVideoThumbObserver(root=document){
-  if(state.videoThumbObserver){
+  if(root===document&&state.videoThumbObserver){
     try{ state.videoThumbObserver.disconnect(); }catch{}
     state.videoThumbObserver=null;
   }
@@ -6726,6 +6775,61 @@ function renderClipboardFileThumbs(item){
   }).join('')}</div>`;
 }
 
+// The record feed preserves object identity across insertions and moves. Keep
+// their existing buttons, decoded thumbnails and queued icon requests alive.
+function patchClipboardCards(list,previous,items,html){
+  // A new copy usually prepends one item and evicts at most the last row.
+  // Compare JS references first, without walking hundreds of live elements.
+  if(previous.length===list.childElementCount && (items.length===previous.length||items.length===previous.length+1)
+    && items[0]!==previous[0] && previous.every((item,i)=>i===items.length-1||items[i+1]===item)
+    && list.firstElementChild?.dataset.recordCard===String(previous[0].id)
+    && list.lastElementChild?.dataset.recordCard===String(previous.at(-1).id)){
+    if(items.length===previous.length){
+      const last=list.lastElementChild;
+      releaseVideoThumbnailResources(last);
+      releaseNativeFileIconTargets(last);
+      last.remove();
+    }
+    list.insertAdjacentHTML('afterbegin',html(items[0]));
+    const head=list.firstElementChild;
+    bindImagePreview(head);
+    bindVideoThumbnails(head);
+    hydrateNativeFileIcons(head);
+    return true;
+  }
+  const mounted=new Map();
+  const keep=new Set(items);
+  if(keep.size!==items.length||previous.length!==list.childElementCount) return false;
+  let node=list.firstElementChild;
+  for(const record of previous){
+    if(!node||node.dataset.recordCard!==String(record.id)||mounted.has(record)) return false;
+    mounted.set(record,node);
+    node=node.nextElementSibling;
+  }
+  for(const [record,card] of mounted){
+    if(keep.has(record)) continue;
+    releaseVideoThumbnailResources(card);
+    releaseNativeFileIconTargets(card);
+    card.remove();
+  }
+  let cursor=list.firstElementChild;
+  for(const record of items){
+    const existing=mounted.get(record);
+    if(existing){
+      if(existing===cursor) cursor=cursor.nextElementSibling;
+      else list.insertBefore(existing,cursor);
+      continue;
+    }
+    if(cursor) cursor.insertAdjacentHTML('beforebegin',html(record));
+    else list.insertAdjacentHTML('beforeend',html(record));
+    const card=cursor?cursor.previousElementSibling:list.lastElementChild;
+    bindImagePreview(card);
+    bindVideoThumbnails(card);
+    hydrateNativeFileIcons(card);
+  }
+  return true;
+}
+
 function renderClipboard(){
   const list=$('#clipboardList');
   renderClipboardBatchActions();
@@ -6746,14 +6850,16 @@ function renderClipboard(){
     &&list.childElementCount){
     return;
   }
-  resetVideoThumbObserver(list);
-  releaseNativeFileIconTargets(list);
-  const savedRecordIds=new Set(state.notes.map(item=>item.sourceRecordId).filter(Boolean));
+  const canReuse=previousSnapshot?.items?.length&&items.length
+    &&previousSnapshot.notes===state.notes&&previousSnapshot.stickyNotes===state.stickyNotes
+    &&previousSnapshot.pinnedKey===pinnedKey&&previousSnapshot.minuteBucket===minuteBucket
+    &&previousSnapshot.batchRevision===state.clipboardBatchDelete.revision;
+  const savedRecordIds=canReuse?previousSnapshot.savedRecordIds:new Set(state.notes.map(item=>item.sourceRecordId).filter(Boolean));
   const pinnedRecordIds=new Set((state.stickyNotes||[])
     .filter(item=>item.sourceRecordId&&state.pinnedStickyIds.has(item.id))
     .map(item=>item.sourceRecordId));
   const previousScrollTop=list.scrollTop;
-  list.innerHTML=items.length ? items.map(item=>{
+  const renderCard=item=>{
     const saved=savedRecordIds.has(item.id);
     const pinned=pinnedRecordIds.has(item.id);
     const batchSelected=state.clipboardBatchDelete.selectedIds.has(item.id);
@@ -6776,8 +6882,18 @@ function renderClipboard(){
           <button class="icon-btn" data-delete-record="${item.id}" title="删除">${iconSvg('delete')}</button>
         </div>`}
     </article>`;
-  }).join('') : `<div class="empty">暂无符合条件的剪切板内容。</div>`;
+  };
+  const reused=canReuse&&patchClipboardCards(list,previousSnapshot.items,items,renderCard);
+  if(!reused){
+    resetVideoThumbObserver(list);
+    releaseNativeFileIconTargets(list);
+    list.innerHTML=items.length?items.map(renderCard).join(''):'<div class="empty">暂无符合条件的剪切板内容。</div>';
+    bindImagePreview(list);
+    bindVideoThumbnails(list);
+    hydrateNativeFileIcons(list);
+  }
   state.clipboardRenderSnapshot={
+    items,savedRecordIds,
     records:state.records,
     notes:state.notes,
     stickyNotes:state.stickyNotes,
@@ -6788,18 +6904,16 @@ function renderClipboard(){
     minuteBucket,
   };
   list.scrollTop=previousScrollTop;
-
-  bindImagePreview();
-  bindVideoThumbnails(list);
-  hydrateNativeFileIcons(list);
 }
 
 function compactClipboardViewForBackground(){
   const list=$('#clipboardList');
-  if(!list||list.scrollTop>=220) return false;
+  // Retain the bounded first page across tab switches. If a long list was
+  // scrolled back to the top, release excess thumbnails while off screen.
+  if(!list||list.childElementCount<=initialClipboardLimit()||list.scrollTop>=220) return false;
   resetVideoThumbObserver(list);
   releaseNativeFileIconTargets(list);
-  state.clipboardRenderLimit=60;
+  state.clipboardRenderLimit=initialClipboardLimit();
   state.clipboardRenderSnapshot=null;
   list.replaceChildren();
   list.scrollTop=0;
@@ -6956,7 +7070,7 @@ async function toggleRecordPin(recordId){
   await togglePinnedNote(note.id);
 }
 
-function bindImagePreview(){
+function bindImagePreview(root=document){
   const pop=$('#imageHoverPreview');
   const img=pop?.querySelector('img');
   const previewVideo=pop?.querySelector('video');
@@ -7002,7 +7116,7 @@ function bindImagePreview(){
     pop.classList.remove('show','video');
     try{ previewVideo.pause(); }catch{}
   };
-  $$('.previewable-image').forEach(el=>{
+  root.querySelectorAll('.previewable-image').forEach(el=>{
     if(el.dataset.previewBound) return;
     el.dataset.previewBound='1';
     el.addEventListener('mouseenter',()=>{ if(!disabled(el)) show(el); });
@@ -7015,7 +7129,7 @@ function bindImagePreview(){
     el.addEventListener('dblclick',(event)=>{ if(disabled(el)) return; event.stopPropagation(); show(el); });
     el.addEventListener('mouseleave',hide);
   });
-  $$('video[data-video-thumb]').forEach(video=>{
+  root.querySelectorAll('video[data-video-thumb]').forEach(video=>{
     if(video.dataset.hoverPreviewBound) return;
     video.dataset.hoverPreviewBound='1';
     const target=video.closest('.video-thumb') || video;
@@ -7097,11 +7211,12 @@ function filteredNotes(){
   const source=noteItemsSource();
   const key=`${state.activeNoteProject || ''}\n${q}`;
   if(state.noteFilterCache?.source===source && state.noteFilterCache.key===key) return state.noteFilterCache.items;
-  const items=source
-    .filter(x=>x.projectId===state.activeNoteProject)
-    .filter(x=> !q || String(x.title||'').toLowerCase().includes(q) || String(x.content||'').toLowerCase().includes(q) || (x.note||'').toLowerCase().includes(q))
-    .sort(compareNoteOrder);
-  state.noteFilterCache={source,key,items};
+  const last=state.noteFilterCache;
+  const narrow=last?.source===source&&last.project===state.activeNoteProject&&q.startsWith(last.query);
+  const candidates=narrow?last.items:source;
+  const items=candidates.filter(x=>x.projectId===state.activeNoteProject&&matchesLibraryText(noteSearchText,x,favoriteFields,q));
+  if(!narrow) items.sort(compareNoteOrder);
+  state.noteFilterCache={source,key,items,project:state.activeNoteProject,query:q};
   return items;
 }
 
@@ -7146,10 +7261,9 @@ async function deleteNoteById(noteId){
   toast('收藏已删除，内容已写入剪切板');
 }
 
+let noteRenderSnapshot=null;
 function renderNotes(){
   const list=$('#noteList');
-  resetVideoThumbObserver(list);
-  releaseNativeFileIconTargets(list);
   const allItems=filteredNotes();
   if(state.pendingNoteScrollId){
     const targetIndex=allItems.findIndex(item=>item.id===state.pendingNoteScrollId);
@@ -7159,6 +7273,16 @@ function renderNotes(){
   const desiredStart=Math.max(0,Math.floor(list.scrollTop/NOTE_ROW_HEIGHT)-NOTE_WINDOW_OVERSCAN);
   const start=Math.min(desiredStart,Math.max(0,allItems.length-NOTE_WINDOW_SIZE));
   const end=Math.min(allItems.length,start+NOTE_WINDOW_SIZE);
+  const minute=Math.floor(Date.now()/60000);
+  const pinned=JSON.stringify([...state.pinnedStickyIds].sort());
+  const previous=noteRenderSnapshot;
+  if(!state.draggedNoteId && previous?.items===allItems && previous.start===start
+    && previous.minute===minute && previous.pinned===pinned && list.childElementCount){
+    state.noteVirtualStart=start;
+    return;
+  }
+  resetVideoThumbObserver(list);
+  releaseNativeFileIconTargets(list);
   const items=allItems.slice(start,end);
   state.noteVirtualStart=start;
   const topSpacer=start ? `<div class="virtual-spacer" style="height:${start*NOTE_ROW_HEIGHT}px"></div>` : '';
@@ -7213,9 +7337,10 @@ function renderNotes(){
     event.stopPropagation();
     await deleteNoteById(btn.dataset.deleteNote);
   });
-  bindImagePreview();
+  bindImagePreview(list);
   bindVideoThumbnails(list);
   hydrateNativeFileIcons(list);
+  noteRenderSnapshot=state.draggedNoteId?null:{items:allItems,start,minute,pinned};
 }
 
 function stickyMediaMarkup(attachments=[]){
@@ -8871,12 +8996,15 @@ async function pruneExpiredClipboardRecords(){
     return Number(record.createdAt)>=now-days*24*60*60*1000;
   });
   if(kept.length!==state.records.length){
-    state.records=await api.saveRecords(kept);
+    const retained=new Set(kept.map(record=>record.id));
+    const expired=state.records.filter(record=>!retained.has(record.id)).map(record=>record.id);
+    state.records=await api.saveRecords(kept,expired);
   }
 }
 
 async function clearClipboardCache(){
-  const count=state.records.length;
+  const ids=state.records.map(record=>record.id);
+  const count=ids.length;
   const confirmed=await showConfirmModal({
     title:'清理剪切板缓存',
     message:`将清空剪切板里的全部历史记录（当前 ${count} 条），包括文本、图片、链接和文件记录。请确认剪切板里没有重要文件或信息。此操作不会影响收藏。`,
@@ -8884,7 +9012,7 @@ async function clearClipboardCache(){
     danger:true,
   });
   if(!confirmed) return;
-  state.records=await api.saveRecords([]);
+  state.records=await api.saveRecords([],ids);
   renderClipboard();
   toast('剪切板缓存已清空');
 }
@@ -9047,7 +9175,7 @@ function showUpdateDialog(){
   showModal(`
     <div data-update-dialog>
       <div class="modal-header"><h3>软件更新</h3><button class="modal-close" id="closeModal">×</button></div>
-      <div class="update-version-line"><b>玄念 ${escapeHtml(update.currentVersion || '9.3.11')}</b><span>${hasNewerUpdateVersion(update)?`最新版本 ${escapeHtml(update.version)}`:'稳定更新通道'}</span></div>
+      <div class="update-version-line"><b>玄念 ${escapeHtml(update.currentVersion || '9.3.12')}</b><span>${hasNewerUpdateVersion(update)?`最新版本 ${escapeHtml(update.version)}`:'稳定更新通道'}</span></div>
       <div class="modal-message">${escapeHtml(updateStatusText())}</div>
       <p class="update-network-tip">启动后自动检查更新。下载中断后可以续传，安装前会再次校验文件。</p>
       ${busy||downloaded?`<div class="update-progress"><span style="width:${downloaded?100:progress}%"></span></div>`:''}

@@ -295,8 +295,9 @@ async function main() {
   await check(audio+'.currentTime>0.1 && '+audio+'.src.endsWith(".mp3")');
   await run('toast("已复制文件")');
   await wait(230);
-  assert(await run('(()=>{const box=document.querySelector("#toast").getBoundingClientRect();return box.height>15 && box.height<65 && box.bottom < document.querySelector("#mediaDownloadPopover").getBoundingClientRect().top;})()'),
-    'a toast over the open drawer and player must not stretch between the two surfaces');
+  const toastLayout=await run('(()=>{const box=document.querySelector("#toast").getBoundingClientRect();return {height:box.height,bottom:box.bottom,drawerTop:document.querySelector("#mediaDownloadPopover").getBoundingClientRect().top,expanded:state.media.downloadsExpanded,view:state.view};})()');
+  assert(toastLayout.height>15 && toastLayout.height<65 && toastLayout.bottom<toastLayout.drawerTop,
+    'a toast over the open drawer and player must not stretch between the two surfaces '+JSON.stringify(toastLayout));
   await shot('tasks');
   await click('[data-task-play=mp3]');
   await check(audio+'.paused');

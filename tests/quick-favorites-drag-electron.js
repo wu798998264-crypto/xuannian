@@ -23,7 +23,9 @@ const {app, BaseWindow, ipcMain, clipboard} = require('electron');
 const profile = process.argv[2];
 assert.equal(path.dirname(profile), os.tmpdir());
 assert(path.basename(profile).startsWith('xuannian-quick-row-'));
-require('./isolate-media-probe')(profile);
+const bundle = process.env.XUANNIAN_TEST_BUNDLE || path.resolve(__dirname, '..');
+app.setAppPath(bundle);
+require('./isolate-media-probe')(profile, bundle);
 app.setName('QuickFavoritesRowTest');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.disableHardwareAcceleration();
@@ -34,13 +36,13 @@ app.on('browser-window-created', (_e, win) => {
   win.setIgnoreMouseEvents(true);
   win.setFocusable(false);
 });
-const windows = require('../src/application-window');
+const windows = require(path.join(bundle, 'src/application-window'));
 const makeWindow = windows.createApplicationWindow;
 windows.createApplicationWindow = options => makeWindow({
   ...options,show:false,opacity:0,focusable:false,skipTaskbar:true,
   webPreferences:{...options.webPreferences,backgroundThrottling:false},
 });
-require('../src/main');
+require(path.join(bundle, 'src/main'));
 let pastes = 0;
 // Exercise the real quick-panel paste command without sending Ctrl+V to the host desktop.
 ipcMain.removeHandler('quick:pasteToActiveTarget');
