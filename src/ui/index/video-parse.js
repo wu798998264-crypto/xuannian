@@ -139,6 +139,10 @@ function syncMediaLaunchClearButtons(){
   if($('#mediaClearMusicInput')) $('#mediaClearMusicInput').hidden=!String(musicInput?.value||'');
 }
 
+// The direct parser registers its operations once. Keep the portal fallback
+// available for clients without that integration and all existing call sites.
+let videoLauncher = null;
+
 async function clearMediaLaunchInput(kind='video'){
   const audio=kind==='audio';
   const input=$(audio?'#mediaMusicInput':'#mediaVideoInput');
@@ -165,11 +169,16 @@ async function clearMediaLaunchInput(kind='video'){
   }
   renderMediaPortalWorkspace();
   renderMediaBrowserState();
-  try{ await api.resetMediaPortal(audio?'audio':'video'); }catch{}
+  // Focus immediately. When a delayed reset finishes the user may already
+  // be typing in another control or have changed media tabs.
   input?.focus();
+  const cancel=audio?null:videoLauncher?.clear();
+  try{ await api.resetMediaPortal(audio?'audio':'video'); }catch{}
+  await cancel;
 }
 
-function updateMediaVideoProvider({autoParse=false}={}){
+function updateMediaVideoProvider({autoParse=false,immediate=false}={}){
+  if(videoLauncher) return videoLauncher.update(autoParse,immediate);
   clearTimeout(state.media.videoParseTimer);
   state.media.videoParseTimer=null;
   const value=String($('#mediaVideoInput')?.value||'').trim();
@@ -198,6 +207,7 @@ function updateMediaVideoProvider({autoParse=false}={}){
 }
 
 async function parseMediaVideo(routeSelection=null,{force=false}={}){
+  if(videoLauncher) return videoLauncher.parse();
   stopBilibiliLoginMonitor();
   clearTimeout(state.media.videoParseTimer);
   state.media.videoParseTimer=null;

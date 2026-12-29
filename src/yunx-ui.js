@@ -199,7 +199,7 @@
   message.textContent=linked?'正在识别链接…':'粘贴完整分享链接后自动解析';
   inspection=(async()=>{
    try{
-    if(stopPrevious)await api.yunxStop();
+    if(stopPrevious)checked(await api.yunxStop());
     if(token!==revision||!linked)return false;
     const r=checked(await api.yunxInspect({source}));
     if(token!==revision)return false;
@@ -239,17 +239,14 @@
   }catch(e){if(token===revision){message.textContent=e.message;retry.hidden=false;}}
   finally{if(token===revision&&op===operation){hideProgress();busy=false;stop.hidden=true;sync();preparePreview();}}
  }
- updateMediaVideoProvider=({autoParse=false,immediate=false}={})=>{void inspect({immediate,recheck:autoParse&&!retry.hidden});};
- parseMediaVideo=()=>parse();
- const clearOriginal=clearMediaLaunchInput;
- clearMediaLaunchInput=async(kind='video')=>{
-  // clearOriginal empties the input synchronously and then resets the legacy
-  // portal. Cancel our request immediately instead of awaiting that other IPC.
-  const clearing=clearOriginal(kind);
-  if(kind!=='audio')await inspect();
-  await clearing;
- };
- code.querySelector('button').onclick=()=>void parse(true);secret.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();void parse(true);}};retry.onclick=()=>void parse();
+ videoLauncher=Object.freeze({
+  update:(autoParse,immediate)=>inspect({immediate,recheck:autoParse&&!retry.hidden}),
+  parse:()=>parse(),
+  clear:()=>inspect(),
+ });
+ code.querySelector('button').onclick=()=>void parse(true);
+ secret.onkeydown=e=>{if(submitMediaInput(e)){e.preventDefault();void parse(true);}};
+ retry.onclick=()=>void parse();
  selection.onchange=()=>{
   // A file or folder may have no preview at all. Revoke any outstanding
   // sample even when there is no next preview request to supersede it.
@@ -259,5 +256,19 @@
   sync();preparePreview();
  };
  $('[data-yunx-output]').onchange=sync;$('[data-yunx-download]').onclick=()=>void run('download');$('[data-yunx-favorite]').onclick=()=>void run('download',selection.value,true);
- stop.onclick=async()=>{const token=++revision;clearTimeout(timer);reset();await api.yunxStop();if(token!==revision)return;stop.hidden=true;retry.hidden=!input.value.trim();message.textContent='已停止';};
+ stop.onclick=async()=>{
+  const token=++revision;
+  clearTimeout(timer);reset();
+  message.textContent='正在停止…';
+  try{
+   checked(await api.yunxStop());
+   if(token!==revision)return;
+   retry.hidden=!input.value.trim();
+   message.textContent='已停止';
+  }catch(error){
+   if(token!==revision)return;
+   stop.hidden=false;
+   message.textContent='停止失败，请重试。'+error.message;
+  }
+ };
 }

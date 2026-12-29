@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { musicOperationDeadline, musicOperationTimeoutReason, executeMusicPageScript } = require('../src/music-operation');
+const { musicOperationDeadline, musicOperationTimeoutReason, watchMusicDeadline, executeMusicPageScript } = require('../src/music-operation');
 const { createMusicDownloadQueue } = require('../src/music-download-queue');
 
 class Page extends EventEmitter {
@@ -62,6 +62,32 @@ async function run() {
   assert.equal(musicOperationTimeoutReason({ automationMode: 'music-preview' }), 'preview-unavailable');
   assert.equal(musicOperationTimeoutReason({ automationMode: 'music-download' }), 'download-timeout');
   assert.equal(musicOperationTimeoutReason({ automationMode: 'music-search', automaticSecurityCheck: true }), 'security-check-timeout');
+
+  const { mock } = require('node:test');
+  mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start });
+  try {
+    const expired = [];
+    function begin(mode) {
+      const state = { musicDeadlineAt: musicOperationDeadline(mode), musicAbortController: new AbortController() };
+      watchMusicDeadline(state, () => expired.push(mode));
+      return state;
+    }
+    const search = begin('music-search');
+    const preview = begin('music-preview');
+    const download = begin('music-download');
+    mock.timers.tick(44000);
+    preview.musicAbortController.abort();
+    download.musicDeadlineAt = musicOperationDeadline('music-download');
+    mock.timers.tick(999);
+    assert.deepEqual(expired, []);
+    mock.timers.tick(1);
+    assert.equal(search.musicDeadlineExpired, true);
+    mock.timers.tick(20000);
+    assert.deepEqual(expired, ['music-search'], 'The original deadline must not dismiss an extended countdown');
+    mock.timers.tick(44000);
+    mock.timers.tick(120000);
+    assert.deepEqual(expired, ['music-search', 'music-download'], 'Cancelled and expired requests cannot fire again');
+  } finally { mock.timers.reset(); }
 
   const page = new Page();
   page.loading = true;

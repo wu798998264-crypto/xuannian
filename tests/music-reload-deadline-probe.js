@@ -52,7 +52,21 @@ async function run() {
   await wait(3000);
   await search('切换成功');
   await until(async () => { const state = await current(); return state.status === 'ready' && state.query === '切换成功' && state.count; }, 'changed query after interrupted page Promise');
-  await search('持续循环');
+  // Isolate the total deadline from a stalled UI progress ticker. Only the
+  // selected interval in this isolated Electron process loses its callbacks.
+  const originalInterval = global.setInterval;
+  const pauseProgress = process.argv.includes('--pause-progress');
+  let paused = 0;
+  if (pauseProgress) global.setInterval = (callback, ms, ...args) => {
+    if (ms === 500 && new Error().stack.includes('startMediaPortalProgress')) {
+      paused++;
+      return originalInterval(() => {}, ms);
+    }
+    return originalInterval(callback, ms, ...args);
+  };
+  try { await search('持续循环'); }
+  finally { global.setInterval = originalInterval; }
+  assert.equal(paused, Number(pauseProgress));
   const startedAt = Date.now();
   let maximumStopListeners = 0;
   const monitor = setInterval(() => {
@@ -67,7 +81,11 @@ async function run() {
       assert(Date.now() - startedAt >= 44000, 'A superseded query must not expire the current request.');
       return state;
     }, 'wall-clock deadline despite document reloads', 47500);
+  } catch (error) {
+    console.error('Search deadline diagnostic', { elapsed: Date.now() - startedAt, reloads, paused, state: await current() });
+    throw error;
   } finally { clearInterval(monitor); }
+  const timeoutMs = Date.now() - startedAt;
   assert.equal(failure.error, 'security-check-timeout');
   assert.equal(failure.progress, 'error');
   assert(reloads >= 15, `Probe must exercise repeated document replacement, observed ${reloads}`);
@@ -75,7 +93,7 @@ async function run() {
   await main.webContents.executeJavaScript("if(typeof closeModal==='function')closeModal()");
   await search('超时后恢复');
   await until(async () => { const state = await current(); return state.status === 'ready' && state.query === '超时后恢复' && state.count; }, 'new request after total deadline');
-  console.log(`Music reload deadline probe passed ${JSON.stringify({ reloads, timeoutMs: Date.now() - startedAt, maximumStopListeners, queryCancellation: true, recovery: true })}`);
+  console.log(`Music reload deadline probe passed ${JSON.stringify({ reloads, timeoutMs, maximumStopListeners, paused, queryCancellation: true, recovery: true })}`);
   app.quit();
 }
 

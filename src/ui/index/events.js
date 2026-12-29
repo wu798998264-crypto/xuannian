@@ -327,6 +327,11 @@ function bindFileResultEvents(){
   });
 }
 
+// IMEs can deliver a final Enter with keyCode 229 after isComposing drops.
+function submitMediaInput(event){
+  return event.key==='Enter' && !event.isComposing && event.keyCode!==229;
+}
+
 function bindVideoInputEvents(){
   $('#mediaVideoInput')?.addEventListener('input',event=>{
     syncMediaLaunchClearButtons();
@@ -334,7 +339,7 @@ function bindVideoInputEvents(){
   });
   $('#mediaVideoInput')?.addEventListener('compositionend',()=>updateMediaVideoProvider({autoParse:true}));
   $('#mediaVideoInput')?.addEventListener('keydown',event=>{
-    if(event.key==='Enter'&&!event.isComposing){
+    if(submitMediaInput(event)){
       event.preventDefault();
       parseMediaVideo(false,{force:true});
     }
@@ -362,7 +367,7 @@ function bindVideoInputEvents(){
 function bindMusicInputEvents(){
   $('#mediaMusicInput')?.addEventListener('input',syncMediaLaunchClearButtons);
   $('#mediaMusicInput')?.addEventListener('keydown',event=>{
-    if(event.key==='Enter'&&!event.isComposing&&event.keyCode!==229){
+    if(submitMediaInput(event)){
       event.preventDefault();
       searchMediaMusic();
     }

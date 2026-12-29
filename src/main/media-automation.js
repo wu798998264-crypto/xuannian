@@ -7,7 +7,7 @@ const https = require('https');
 const { app, ipcMain, clipboard, shell } = require('electron');
 const { buildMusicPageSnapshotScript, isMusicSearchDocument } = require('../music-page');
 const {
-  musicOperationDeadline, musicOperationTimeoutReason, executeMusicPageScript,
+  musicOperationDeadline, musicOperationTimeoutReason, watchMusicDeadline, executeMusicPageScript,
 } = require('../music-operation');
 const { createMusicDownloadQueue } = require('../music-download-queue');
 const { spawn } = require('child_process');
@@ -591,22 +591,21 @@ module.exports = function createProvider(services) {
   function startMediaPortalProgress(state) {
     clearMediaPortalProgressTimer();
     state.progressStartedAt = Date.now();
-    if (String(state.automationMode || '').startsWith('music-')) {
-      state.musicDeadlineAt ||= musicOperationDeadline(state.automationMode);
-      state.musicAbortController ||= new AbortController();
+    if (String(state.automationMode || '').startsWith('music-') && !state.musicAbortController) {
+      state.musicDeadlineAt = musicOperationDeadline(state.automationMode);
+      state.musicAbortController = new AbortController();
+      watchMusicDeadline(state, () => {
+        if (!isCurrentMediaPortalRequest(state, mediaPortalInputState, mediaPortalRequestId)) return;
+        state.musicAbortController.abort();
+        clearMediaPortalInputTimer();
+        runtimeLog(`music operation total timeout request=${state.requestId} mode=${state.automationMode}`);
+        void completeMediaPortalAutomation(state, { ok: false, reason: musicOperationTimeoutReason(state) });
+      });
     }
     emitMediaPortalProgress(state);
     mediaPortalProgressTimer = setInterval(() => {
       if (state.requestId !== mediaPortalRequestId) {
         clearMediaPortalProgressTimer();
-        return;
-      }
-      if (state.musicDeadlineAt && Date.now() >= state.musicDeadlineAt && !state.musicDeadlineExpired) {
-        state.musicDeadlineExpired = true;
-        state.musicAbortController?.abort();
-        clearMediaPortalInputTimer();
-        runtimeLog(`music operation total timeout request=${state.requestId} mode=${state.automationMode}`);
-        void completeMediaPortalAutomation(state, { ok: false, reason: musicOperationTimeoutReason(state) });
         return;
       }
       emitMediaPortalProgress(state);
