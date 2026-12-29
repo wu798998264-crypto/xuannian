@@ -408,6 +408,26 @@ async function main() {
   assert(fs.existsSync(other) && fs.existsSync(replaced) && fs.existsSync(sound) && fs.existsSync(lrc));
   assert.equal(JSON.parse(fs.readFileSync(history,'utf8')).items.length,0);
   assert(await run('mediaDownloadTaskById("live").receivedBytes===68'));
+  const outcome=await run(`(async()=>{
+    const make=(id,updatedAt)=>({id,name:id+'.wav',status:'completed',path:id+'.wav',updatedAt,percent:100});
+    updateMediaDownloadTask(make('ready',1));
+    updateMediaDownloadTask(make('replacement',2));
+    let got,done;
+    api.clearMediaDownloadHistory=rows=>new Promise(resolve=>{got=rows;done=resolve;});
+    const clearing=clearMediaDownloadHistory();
+    updateMediaDownloadTask(make('new',3));
+    $('#confirmModal').click();
+    await Promise.resolve();
+    await Promise.resolve();
+    updateMediaDownloadTask(make('replacement',12));
+    updateMediaDownloadTask({...make('replacement',2),status:'downloading',receivedBytes:5});
+    const sent=got.map(row=>row.id);
+    done({ok:true,cleared:2,removedIds:['replacement','ready']});
+    await clearing;
+    return [sent.sort(),mediaDownloadTaskById('ready')===null,mediaDownloadTaskById('replacement')?.updatedAt,
+      mediaDownloadTaskById('replacement')?.status,!!mediaDownloadTaskById('new'),!!mediaDownloadTaskById('live')];
+  })()`);
+  assert.deepEqual(outcome,[['ready','replacement'],true,12,'completed',true,true]);
   assert.deepEqual(errors,[]);
   console.log('TASK_BATCH_OK',JSON.stringify({menus:menus.length,removed:3,recordOnly:3,partialRetry:true,inFlightPreserved:true,unrelatedPreserved:true}));
 }

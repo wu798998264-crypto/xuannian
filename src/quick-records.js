@@ -46,8 +46,12 @@
     if (!packet || !Number.isSafeInteger(packet.version) || packet.version <= version) return null;
     if (Array.isArray(packet.records)) return packet.records;
     if (version !== packet.base || !Array.isArray(packet.order) || !Array.isArray(packet.changed)) return null;
+    if (new Set(packet.order).size !== packet.order.length) return null;
+    // Keep identity-based search and render caches on a category-only edit.
+    if (!packet.changed.length && packet.order.length === records.length &&
+      packet.order.every((id, index) => id && id === records[index]?.id)) return records;
     const byId = keyed(records);
-    if (!byId || new Set(packet.order).size !== packet.order.length) return null;
+    if (!byId) return null;
     for (const item of packet.changed) {
       if (!item?.id) return null;
       byId.set(item.id, item);

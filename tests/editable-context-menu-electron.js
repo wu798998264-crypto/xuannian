@@ -3,7 +3,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { app, BrowserWindow, Menu } = require('electron');
-const { attachEditableContextMenu } = require('../src/editable-context-menu');
+const bundle = process.env.XUANNIAN_TEST_BUNDLE || path.resolve(__dirname, '..');
+const { attachEditableContextMenu } = require(path.join(bundle,'src/editable-context-menu'));
 
 const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xuannian-context-menu-probe-'));
 app.setPath('userData', tempDirectory);

@@ -63,7 +63,7 @@ async function run() {
   const preload=path.join(directory,'isolate-onboarding.cjs');
   fs.writeFileSync(preload,'localStorage.setItem("xuannian.onboarding.first-run.v1","seen");localStorage.setItem("xuannian.quick-guide.v4","seen");');
   window = new BrowserWindow({ show: false, width: 1280, height: 820, webPreferences: { backgroundThrottling: false, contextIsolation: true, preload } });
-  await window.loadFile(path.resolve(__dirname, '..', 'index.html'));
+  await window.loadFile(path.join(process.env.XUANNIAN_TEST_BUNDLE || path.resolve(__dirname,'..'), 'index.html'));
   console.log('media progress UI loaded');
   if (!process.argv.includes('--hidden-fixture')) window.showInactive();
   await new Promise(resolve => setTimeout(resolve, 150));
@@ -224,6 +224,41 @@ async function run() {
     return {previewOpened,previewClosed,keptOtherView,downloadOpened,downloadClosed,oldDownloadRejected,oldCompletionRejected,searchCompleteHidden:!state.media.browserVisible};
   })()`);
   assert.deepStrictEqual(operationVerification,{previewOpened:true,previewClosed:true,keptOtherView:true,downloadOpened:true,downloadClosed:true,oldDownloadRejected:true,oldCompletionRejected:true,searchCompleteHidden:true});
+  const races=await evaluate(`(async()=>{
+    const input=document.querySelector('#mediaMusicInput');
+    const turn=()=>new Promise(resolve=>setTimeout(resolve,0));
+    const prior=window.openRequests.length;
+    input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true}));
+    await turn();
+    const composing=window.openRequests.length===prior;
+    if(!composing)window.openRequests.at(-1).resolve({ok:true,requestId:204});
+    const results=[{url:'https://example.invalid/a',title:'甲'},{url:'https://example.invalid/b',title:'乙'}];
+    const list=(items)=>applyMediaMusicResults({ok:true,query:input.value,requestId:205,results:items});
+    state.media.musicSearch={status:'searching',requestId:205,query:input.value,results:[]};
+    list(results);
+    let menu,opened,wrongAction=false;
+    api.showItemContextMenu=()=>new Promise(resolve=>menu=resolve);
+    api.downloadMediaMusicResult=async()=>{wrongAction=true;return {ok:true}};
+    document.querySelector('#mediaMusicResults .media-music-result').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
+    list([...results].reverse());
+    menu('download');
+    await turn();
+    api.previewMediaMusicResult=()=>new Promise(resolve=>opened=resolve);
+    const preview=previewMediaMusicVersion(0);
+    list(results);
+    const tracked=state.media.musicPreview.resultUrl===results[1].url&&state.media.musicPreview.index===1;
+    document.querySelector('#mediaMusicPlayerClose').click();
+    opened({ok:false,requestId:206});await preview;
+    applyMediaBrowserState({verificationRequired:true,requestId:206,automationStage:'music-preview',url:results[1].url});
+    const closed=state.media.musicPreview.status==='idle'&&!state.media.musicVerification;
+    api.previewMediaMusicResult=async()=>{throw Error('simulated disconnect')};
+    let rejected=false;
+    try{await previewMediaMusicVersion(0)}catch{rejected=true;}
+    const failed=!rejected&&state.media.musicPreview.status==='error'&&!state.media.musicVerification;
+    return {composing,wrongAction,tracked,closed,failed};
+  })()`);
+  assert.deepStrictEqual(races,{composing:true,wrongAction:false,tracked:true,closed:true,failed:true});
+  console.log('AUDIO_RACES_OK',JSON.stringify(races));
   console.log(`media progress UI metrics ${JSON.stringify({layouts,music,operationVerification,snapshots})}`);
   window.destroy();
 }

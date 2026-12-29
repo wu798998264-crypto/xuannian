@@ -81,7 +81,12 @@ async function run() {
   const layoutChecks = [];
   for (const width of hiddenFixture ? [] : [620, 1180]) {
     main.setContentSize(width, 740);
-    await main.webContents.capturePage(undefined, { stayAwake: true });
+    // Chromium may not have a composited frame immediately after a resize.
+    // Wait for an actual bitmap, keeping all the geometry checks below.
+    await until(async () => {
+      try { return !(await main.webContents.capturePage(undefined, { stayAwake: true })).isEmpty(); }
+      catch (error) { if (!/UnknownVizError/.test(error.message)) throw error; return false; }
+    }, 'first composited frame at ' + width);
     await until(async () => {
       const [contentWidth, contentHeight] = main.getContentSize();
       const bounds = main.applicationView.getBounds();
@@ -183,6 +188,42 @@ async function run() {
     }, label);
   };
 
+  // The fixture is served by the in-process protocol handler above. A real
+  // site must never receive these synthetic events. Exercise a single native
+  // press after a foreground switch, verifying delivery separately from sync.
+  const pressLocalControl = async id => {
+    const sender = portal();
+    const point = await until(async () => sender.executeJavaScript(`(() => {
+      if (!window.__probeOriginalDialogs) return null;
+      const button = document.getElementById(${JSON.stringify(id)});
+      if (!button || button.hidden) return null;
+      const rect = button.getBoundingClientRect();
+      const x = Math.round(rect.x + rect.width/2), y = Math.round(rect.y + rect.height/2);
+      return document.elementFromPoint(x,y) === button ? { x, y } : null;
+    })()`), 'visible local control ' + id);
+    if (!hiddenFixture) {
+      if (main.isMinimized()) main.restore();
+      if (!main.isVisible()) main.show();
+      main.focus();
+      sender.focus();
+      await until(() => main.isFocused() && sender.isFocused(), 'focused fixture before ' + id);
+    }
+    await until(async () => {
+      try { return !(await sender.capturePage(undefined, { stayAwake:true })).isEmpty(); }
+      catch (error) { if (!/UnknownVizError/.test(error.message)) throw error; return false; }
+    }, 'composited fixture before ' + id);
+    assert.equal(portal(),sender);
+    assertHost('foreground');
+    const ready = await sender.executeJavaScript(`window.__probeOriginalDialogs != null &&
+      document.elementFromPoint(${point.x},${point.y})?.id === ${JSON.stringify(id)}`);
+    assert(ready, 'fixture control moved before click');
+    sender.sendInputEvent({ type: 'mouseMove', ...point, movementX: 0, movementY: 0 });
+    sender.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: 1 });
+    sender.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 });
+    await until(() => id === 'managedVerify' ? managedVerified : sender.executeJavaScript('!!window.__resultsReadyAt'),
+      'local fixture received ' + id, 4000);
+  };
+
   const clickEye = () => main.webContents.executeJavaScript("document.getElementById('mediaMusicManualPortal').click()");
   await clickEye();
   await until(() => main.webContents.executeJavaScript("!document.getElementById('mediaBrowserShell').hidden && !document.getElementById('mediaBrowserFailure').hidden"), 'connection failure and retry displayed inside the manual portal');
@@ -226,10 +267,7 @@ async function run() {
   await expectEmbeddedVerification('managed verification displayed automatically after a grace period');
   assert.equal(portal(), managedContents, 'Verification must retain the original search WebContents');
   assert(await main.webContents.executeJavaScript("document.getElementById('mediaBrowserBack').closest('.media-browser-toolbar').hidden"), 'Verification must not show provider navigation controls.');
-  const managedCheckbox = await until(async () => portal().executeJavaScript(`(() => { const b=document.getElementById('managedVerify');if(!b||b.hidden)return null;const r=b.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)} })()`), 'delayed local managed verification button');
-  // This is a controlled fixture button, never a real provider CAPTCHA.
-  portal().sendInputEvent({ type: 'mouseDown', ...managedCheckbox, button: 'left', clickCount: 1 });
-  portal().sendInputEvent({ type: 'mouseUp', ...managedCheckbox, button: 'left', clickCount: 1 });
+  await pressLocalControl('managedVerify');
   const managed = await until(async () => { const current = await snapshot(); return current.status === 'ready' && current.labels.some(label => label.includes('托管核验后')) && current; }, 'successful result after the same URL changes from managed challenge to normal response');
   assert.equal(portal().musicManagedChallenge, false);
   await until(async () => {
@@ -254,9 +292,7 @@ async function run() {
     assert.deepEqual(visibleView.getBounds(), expectedBounds, 'Background work must preserve the visible provider content bounds.');
     await wait(60);
   }
-  const finishPoint = await portal().executeJavaScript(`(() => { const b = document.getElementById('finish').getBoundingClientRect(); return {x:Math.round(b.x+b.width/2),y:Math.round(b.y+b.height/2)}; })()`);
-  portal().sendInputEvent({ type: 'mouseDown', ...finishPoint, button: 'left', clickCount: 1 });
-  portal().sendInputEvent({ type: 'mouseUp', ...finishPoint, button: 'left', clickCount: 1 });
+  await pressLocalControl('finish');
   await until(async () => { const current = await snapshot(); return current.status === 'ready' && current.labels.some(label => label.includes('展开后')) && current; }, 'results after delayed manual provider interaction');
   await recordSynchronization('延迟展开');
   assert(await main.webContents.executeJavaScript('state.media.browserVisible'), 'A search result must not close a manually opened page');
@@ -277,10 +313,7 @@ async function run() {
   await clickEye();
   await expectEmbeddedVerification('the eye restores the same pending verification');
   assert.equal(await main.webContents.executeJavaScript('state.media.musicVerification.requestId'), verificationId);
-  const checkbox = await portal().executeJavaScript(`(() => { const b = document.getElementById('verify').getBoundingClientRect(); return {x: Math.round(b.x+b.width/2), y: Math.round(b.y+b.height/2)}; })()`);
-  // This is our local test checkbox, never a real provider CAPTCHA.
-  portal().sendInputEvent({ type: 'mouseDown', ...checkbox, button: 'left', clickCount: 1 });
-  portal().sendInputEvent({ type: 'mouseUp', ...checkbox, button: 'left', clickCount: 1 });
+  await pressLocalControl('verify');
   const verified = await until(async () => { const current = await snapshot(); return current.status === 'ready' && current.labels.some(label => label.includes('验证后')) && current; }, 'automatic result synchronization after user verification');
   await until(() => { try { assertHost('background'); return true; } catch { return false; } }, 'verification page returned behind application');
   assert(verified.events.some(event => event.verificationCompleted && event.automationMode === 'music-search'));
@@ -343,7 +376,7 @@ run().catch(async error => {
   const main = BaseWindow.getAllWindows().find(window => window.webContents && /index\.html/.test(window.webContents.getURL()));
   if (main) {
     console.log(`music production failure snapshot ${JSON.stringify({
-      mainId: main.id,
+      mainId: main.id, focused: main.isFocused(), visible: main.isVisible(), minimized: main.isMinimized(),
       nativeHandle: main.getNativeWindowHandle().toString('hex'),
       contentSize: main.getContentSize(),
       innerSize: await main.webContents.executeJavaScript('({width:innerWidth,height:innerHeight,visibility:document.visibilityState,pendingFrame:state.media.browserBoundsFrame,showBrowser:mediaBrowserShouldShow()})').catch(() => null),

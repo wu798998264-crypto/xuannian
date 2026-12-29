@@ -7,7 +7,7 @@ const {
   quickWindowPlatformOptions,
   configureQuickWindowPlatform,
   showQuickWindowPlatform,
-} = require('../src/quick-window-policy');
+} = require(path.join(process.env.XUANNIAN_TEST_BUNDLE || path.resolve(__dirname,'..'),'src/quick-window-policy'));
 
 function verifyPolicy() {
   for (const platform of ['win32', 'darwin']) {

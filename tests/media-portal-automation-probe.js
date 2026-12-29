@@ -1,7 +1,10 @@
 const assert = require('assert');
 const { app, BrowserWindow } = require('electron');
-const { buildPortalScript, classifyMediaPortalPopup } = require('../src/media-portal-automation');
-const { scoreMediaDownloadQualityLabel } = require('../src/media-library');
+const path = require('node:path');
+const bundle = process.env.XUANNIAN_TEST_BUNDLE || path.resolve(__dirname, '..');
+app.setPath('userData', require('node:fs').mkdtempSync(path.join(require('node:os').tmpdir(), 'xn-portal-probe-')));
+const { buildPortalScript, classifyMediaPortalPopup } = require(path.join(bundle,'src/media-portal-automation'));
+const { scoreMediaDownloadQualityLabel } = require(path.join(bundle,'src/media-library'));
 
 function fixtureUrl(body, script = '') {
   return `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><html><body>${body}<script>${script}</script></body></html>`)}`;

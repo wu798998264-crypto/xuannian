@@ -26,7 +26,9 @@ if (!process.versions.electron) {
 const { app, BaseWindow } = require('electron');
 const [profile, phase] = process.argv.slice(2);
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-require('./isolate-media-probe')(profile);
+const bundle = process.env.XUANNIAN_TEST_BUNDLE || path.resolve(__dirname, '..');
+app.setAppPath(bundle);
+require('./isolate-media-probe')(profile,bundle);
 const loginRequests = [];
 let actual = false;
 let rejectChange = false;
@@ -42,14 +44,17 @@ app.getLoginItemSettings = options => {
 };
 Object.defineProperty(app, 'isPackaged', { value: true });
 process.env.PORTABLE_EXECUTABLE_FILE = process.execPath;
-const windows = require('../src/application-window');
+const windows = require(path.join(bundle,'src/application-window'));
 const createWindow = windows.createApplicationWindow;
 windows.createApplicationWindow = options => createWindow({ ...options, show: false });
-require('../src/main');
+require(path.join(bundle,'src/main'));
 
 async function verify() {
   await app.whenReady();
-  const main = BaseWindow.getAllWindows().find(w => w.applicationView);
+  // app.whenReady() precedes the packaged upgrade checkpoint. Wait for
+  // the actual application window instead of racing the profile check.
+  let main;
+  while (!(main = BaseWindow.getAllWindows().find(w => w.applicationView))) await wait(20);
   const ui = script => main.webContents.executeJavaScript(script);
   await ui("localStorage.setItem('xuannian.onboarding.first-run.v1','seen')");
   while (!await ui("document.getElementById('settingOpenAtLogin')?.disabled === false")) await wait(30);

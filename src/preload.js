@@ -17,11 +17,9 @@ async function load() {
   let trackedPromise;
   trackedPromise = ipcRenderer.invoke('data:load')
     .then((data) => {
-      if (generation === cacheGeneration && !cache) cache = data;
-      if (generation !== cacheGeneration && cacheLoadPromise && cacheLoadPromise !== trackedPromise) {
-        return cacheLoadPromise;
-      }
-      return cache || data;
+      if (generation !== cacheGeneration) return load();
+      cache ??= data;
+      return cache;
     })
     .finally(() => {
       if (cacheLoadPromise === trackedPromise) cacheLoadPromise = null;
@@ -30,251 +28,121 @@ async function load() {
   return trackedPromise;
 }
 
-async function save(changes) {
-  const result = await ipcRenderer.invoke('data:save', changes);
-  invalidateCache();
-  return result;
+// The page can only call the explicit methods below, never choose a channel.
+const invoke = channel => (...args) => ipcRenderer.invoke(channel, ...args);
+async function mutate(channel, ...args) {
+  try { return await ipcRenderer.invoke(channel, ...args); }
+  finally { invalidateCache(); }
 }
+const readField = key => async () => (await load())[key] || [];
+const saveField = key => async rows => Array.isArray(rows)
+  ? (await mutate('data:save', { [key]: rows })).data[key] : readField(key)();
+function changeNote(collection, action, id, patch, single = false) {
+  return mutate('notes:change', { collection, action, id, patch, single });
+}
+const editGroup = field => (action, id, patch) => mutate('collections:change', { field, action, id, patch });
+const categories = editGroup('noteProjects');
+const stickyGroups = editGroup('stickyProjects');
+const ideaGroups = editGroup('inspirationCategories');
+const ideas = editGroup('inspirations');
 
-async function editRecords(action, value) {
-  const result = await ipcRenderer.invoke('records:edit', action, value);
-  invalidateCache();
-  return result;
+// Do not leak Electron's privileged IPC event through the bridge. The same
+// cleanup handle works for an ordinary listener and a one-shot subscription.
+function listen(channel, callback, { invalidate = false, once = false } = {}) {
+  const listener = (_event, ...args) => {
+    if (invalidate) invalidateCache();
+    return callback(...args);
+  };
+  ipcRenderer[once ? 'once' : 'on'](channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
 }
-
-function uid(prefix) {
-  return `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
-}
-
-async function changeNote(collection, action, id, patch, single = false) {
-  const result = await ipcRenderer.invoke('notes:change', { collection, action, id, patch, single });
-  invalidateCache();
-  return result;
-}
+const subscribe = (channel, map = value => value) => callback =>
+  listen(channel, value => callback(map(value)));
+const payload = channel => subscribe(channel, value => value || {});
 
 contextBridge.exposeInMainWorld('nativeAPI', {
   platform: process.platform,
-  async getRecords() {
-    return (await load()).records;
-  },
-  async saveRecords(records) {
-    const nextRecords = await ipcRenderer.invoke('records:save', records);
-    invalidateCache();
-    return nextRecords;
-  },
-  addRecord: record => editRecords('add', record),
-  deleteRecord: id => editRecords('remove', [id]),
-  deleteRecords: ids => editRecords('remove', ids),
-  async copyText(text) {
-    return ipcRenderer.invoke('clipboard:copyText', String(text || ''));
-  },
-  async copyFileToClipboard(filePath, action = 'copy', text = '') {
-    return ipcRenderer.invoke('clipboard:copyFile', filePath, action, text || '');
-  },
-  async copyImage(dataUrl) {
-    return ipcRenderer.invoke('clipboard:copyImage', dataUrl);
-  },
+  getRecords: readField('records'),
+  saveRecords: records => mutate('records:save', records),
+  addRecord: record => mutate('records:edit', 'add', record),
+  deleteRecord: id => mutate('records:edit', 'remove', [id]),
+  deleteRecords: ids => mutate('records:edit', 'remove', ids),
+  copyText: (text) => ipcRenderer.invoke('clipboard:copyText', String(text || '')),
+  copyFileToClipboard:
+    (filePath, action = 'copy', text = '') => ipcRenderer.invoke('clipboard:copyFile', filePath, action, text || ''),
+  copyImage: invoke('clipboard:copyImage'),
   startImageDrag(dataUrl, name = '') {
     ipcRenderer.send('sticky:startImageDrag', dataUrl || '', name || '');
     return true;
   },
-  async localizeAttachmentsForCopy(attachments = [], scope = 'notes') {
-    return ipcRenderer.invoke('attachments:localizeForCopy', Array.isArray(attachments) ? attachments : [], scope || 'notes');
-  },
-  async getFileIcon(filePath) {
-    return ipcRenderer.invoke('file:getIcon', filePath || '');
-  },
-  async getFileThumbnail(filePath, size = {}) {
-    return ipcRenderer.invoke('file:getThumbnail', filePath || '', size || {});
-  },
-  async showFileContextMenu(filePath, taskId = '') {
-    return ipcRenderer.invoke('file:showContextMenu', filePath || '', taskId);
-  },
-  async showItemContextMenu(kind, options = {}) {
-    return ipcRenderer.invoke('ui:showItemContextMenu', String(kind || ''), options || {});
-  },
-  async startFileDrag(filePath, taskId = '') {
-    return ipcRenderer.invoke('file:startDrag', filePath || '', taskId);
-  },
+  localizeAttachmentsForCopy:
+    (attachments = [], scope = 'notes') => ipcRenderer.invoke('attachments:localizeForCopy', Array.isArray(attachments) ? attachments : [], scope || 'notes'),
+  getFileIcon: (filePath) => ipcRenderer.invoke('file:getIcon', filePath || ''),
+  getFileThumbnail: (filePath, size = {}) => ipcRenderer.invoke('file:getThumbnail', filePath || '', size || {}),
+  showFileContextMenu:
+    (filePath, taskId = '') => ipcRenderer.invoke('file:showContextMenu', filePath || '', taskId),
+  showItemContextMenu:
+    (kind, options = {}) => ipcRenderer.invoke('ui:showItemContextMenu', String(kind || ''), options || {}),
+  startFileDrag: (filePath, taskId = '') => ipcRenderer.invoke('file:startDrag', filePath || '', taskId),
   setNativeTheme(theme = 'system') {
     ipcRenderer.send('ui:setNativeTheme', String(theme || 'system'));
     return true;
   },
-  async getNoteProjects() {
-    return (await load()).noteProjects;
-  },
-  async addNoteProject(project) {
-    const data = await load();
-    const item = { id: uid('cp'), ...project };
-    data.noteProjects.push(item);
-    await save({ noteProjects: data.noteProjects });
-    return item;
-  },
-  async updateNoteProject(id, patch) {
-    const data = await load();
-    data.noteProjects = data.noteProjects.map((item) => item.id === id ? { ...item, ...patch } : item);
-    return (await save({ noteProjects: data.noteProjects })).data.noteProjects;
-  },
-  async deleteNoteProject(id) {
-    const data = await load();
-    const remaining = data.noteProjects.filter((item) => item.id !== id);
-    if (!remaining.length) return data.noteProjects;
-    data.noteProjects = remaining;
-    data.notes = data.notes.map((item) => item.projectId === id ? { ...item, projectId: remaining[0].id } : item);
-    return (await save({ noteProjects: data.noteProjects, notes: data.notes })).data.noteProjects;
-  },
-  async getNotes() {
-    return (await load()).notes;
-  },
-  async saveNotes(notes) {
-    const data = await load();
-    data.notes = Array.isArray(notes) ? notes : data.notes;
-    return (await save({ notes: data.notes })).data.notes;
-  },
+  getNoteProjects: readField('noteProjects'),
+  addNoteProject: project => categories('add', null, project),
+  updateNoteProject: (id, patch) => categories('update', id, patch),
+  deleteNoteProject: id => categories('delete', id),
+  reorderNoteProjects: ids => categories('reorder', null, ids),
+  getNotes: readField('notes'),
+  saveNotes: saveField('notes'),
   addNote: note => changeNote('notes', 'add', '', note),
   updateNote: (id, patch) => changeNote('notes', 'update', id, patch),
   deleteNote: id => changeNote('notes', 'delete', id),
+  reorderNotes: (projectId, ids) => mutate('notes:reorder', projectId, ids),
+
   saveStickyEditor: (source, id, patch) => changeNote(source === 'sticky' ? 'stickyNotes' : 'notes',
     id ? 'update' : 'add', id, patch, true),
-  async getStickyNotes() {
-    return (await load()).stickyNotes || [];
-  },
-  async saveStickyNotes(stickyNotes) {
-    const data = await load();
-    data.stickyNotes = Array.isArray(stickyNotes) ? stickyNotes : (data.stickyNotes || []);
-    return (await save({ stickyNotes: data.stickyNotes })).data.stickyNotes || [];
-  },
+  getStickyNotes: readField('stickyNotes'),
+  saveStickyNotes: saveField('stickyNotes'),
   addStickyNote: note => changeNote('stickyNotes', 'add', '', note),
   updateStickyNote: (id, patch) => changeNote('stickyNotes', 'update', id, patch),
   deleteStickyNote: id => changeNote('stickyNotes', 'delete', id),
-  async getStickyProjects() {
-    return (await load()).stickyProjects || [];
-  },
-  async addStickyProject(project) {
-    const data = await load();
-    data.stickyProjects = data.stickyProjects || [];
-    const item = { id: uid('sp'), ...project };
-    data.stickyProjects.push(item);
-    await save({ stickyProjects: data.stickyProjects });
-    return item;
-  },
-  async updateStickyProject(id, patch) {
-    const data = await load();
-    data.stickyProjects = (data.stickyProjects || []).map((item) => item.id === id ? { ...item, ...patch } : item);
-    return (await save({ stickyProjects: data.stickyProjects })).data.stickyProjects || [];
-  },
-  async deleteStickyProject(id) {
-    const data = await load();
-    const projects = data.stickyProjects || [];
-    const remaining = projects.filter((item) => item.id !== id);
-    if (!remaining.length) return projects;
-    data.stickyProjects = remaining;
-    data.stickyNotes = (data.stickyNotes || []).map((item) => item.projectId === id ? { ...item, projectId: remaining[0].id } : item);
-    return (await save({ stickyProjects: data.stickyProjects, stickyNotes: data.stickyNotes })).data.stickyProjects || [];
-  },
-  async reorderStickyNotes(projectId, orderedIds) {
-    const data = await load();
-    const orderMap = new Map(orderedIds.map((id, index) => [id, index + 1]));
-    data.stickyNotes = (data.stickyNotes || []).map((item) => item.projectId === projectId && orderMap.has(item.id) ? { ...item, order: orderMap.get(item.id), updatedAt: Date.now() } : item);
-    return (await save({ stickyNotes: data.stickyNotes })).data.stickyNotes || [];
-  },
-  async reorderNotes(projectId, orderedIds) {
-    const notes = await ipcRenderer.invoke('notes:reorder', projectId, orderedIds);
-    invalidateCache();
-    return notes;
-  },
-  async getInspirations() {
-    return (await load()).inspirations;
-  },
-  async saveInspirations(inspirations) {
-    const data = await load();
-    data.inspirations = Array.isArray(inspirations) ? inspirations : data.inspirations;
-    return (await save({ inspirations: data.inspirations })).data.inspirations;
-  },
-  async getInspirationCategories() {
-    return (await load()).inspirationCategories || [];
-  },
-  async addInspirationCategory(category) {
-    const data = await load();
-    const item = { id: uid('icat'), ...category };
-    data.inspirationCategories = data.inspirationCategories || [];
-    data.inspirationCategories.push(item);
-    await save({ inspirationCategories: data.inspirationCategories });
-    return item;
-  },
-  async updateInspirationCategory(id, patch) {
-    const data = await load();
-    data.inspirationCategories = (data.inspirationCategories || []).map((item) => item.id === id ? { ...item, ...patch } : item);
-    return (await save({ inspirationCategories: data.inspirationCategories })).data.inspirationCategories || [];
-  },
-  async deleteInspirationCategory(id) {
-    const data = await load();
-    data.inspirationCategories = (data.inspirationCategories || []).filter((item) => item.id !== id);
-    data.inspirations = data.inspirations.map((item) => item.categoryId === id ? { ...item, categoryId: null, favorite: false, updatedAt: Date.now() } : item);
-    return (await save({ inspirationCategories: data.inspirationCategories, inspirations: data.inspirations })).data.inspirationCategories || [];
-  },
-  async addInspiration(content, attachments = [], categoryId = null) {
-    const data = await load();
-    data.inspirations.push({ id: uid('idea'), content, attachments, categoryId: categoryId || null, expandedContent: '', favorite: !!categoryId, createdAt: Date.now(), updatedAt: Date.now() });
-    return (await save({ inspirations: data.inspirations })).data.inspirations;
-  },
-  async updateInspiration(id, content, expandedContent, attachments) {
-    const data = await load();
-    data.inspirations = data.inspirations.map((item) => item.id === id ? { ...item, content, expandedContent, ...(Array.isArray(attachments) ? { attachments } : {}), updatedAt: Date.now() } : item);
-    return (await save({ inspirations: data.inspirations })).data.inspirations;
-  },
-  async toggleInspirationFavorite(id) {
-    const data = await load();
-    data.inspirations = data.inspirations.map((item) => item.id === id ? { ...item, favorite: !item.favorite, updatedAt: Date.now() } : item);
-    return (await save({ inspirations: data.inspirations })).data.inspirations;
-  },
-  async moveInspiration(id, categoryId) {
-    const data = await load();
-    data.inspirations = data.inspirations.map((item) => item.id === id ? { ...item, categoryId: categoryId || null, favorite: !!categoryId, updatedAt: Date.now() } : item);
-    return (await save({ inspirations: data.inspirations })).data.inspirations;
-  },
-  async reorderInspirations(orderedIds) {
-    const data = await load();
-    const orderMap = new Map(orderedIds.map((id, index) => [id, index]));
-    data.inspirations = [...data.inspirations].sort((a, b) => (orderMap.has(a.id) ? orderMap.get(a.id) : 9999) - (orderMap.has(b.id) ? orderMap.get(b.id) : 9999));
-    return (await save({ inspirations: data.inspirations })).data.inspirations;
-  },
-  async deleteInspiration(id) {
-    const data = await load();
-    data.inspirations = data.inspirations.filter((item) => item.id !== id);
-    return (await save({ inspirations: data.inspirations })).data.inspirations;
-  },
+  getStickyProjects: readField('stickyProjects'),
+  addStickyProject: project => stickyGroups('add', null, project),
+  updateStickyProject: (id, patch) => stickyGroups('update', id, patch),
+  deleteStickyProject: id => stickyGroups('delete', id),
+  reorderStickyProjects: ids => stickyGroups('reorder', null, ids),
+  reorderStickyNotes: (projectId, ids) => mutate('collections:change',
+    { field: 'stickyNotes', action: 'reorder', id: projectId, patch: ids }),
+
+  getInspirations: readField('inspirations'),
+  saveInspirations: saveField('inspirations'),
+  getInspirationCategories: readField('inspirationCategories'),
+  addInspirationCategory: category => ideaGroups('add', null, category),
+  updateInspirationCategory: (id, patch) => ideaGroups('update', id, patch),
+  deleteInspirationCategory: id => ideaGroups('delete', id),
+  reorderInspirationCategories: ids => ideaGroups('reorder', null, ids),
+  addInspiration: (content, attachments = [], categoryId = null) =>
+    ideas('add', null, { content, attachments, categoryId }),
+  updateInspiration: (id, content, expandedContent, attachments) =>
+    ideas('update', id, { content, expandedContent, attachments }),
+  toggleInspirationFavorite: id => ideas('toggle', id),
+  moveInspiration: (id, categoryId) => ideas('move', id, categoryId),
+  reorderInspirations: ids => ideas('reorder', null, ids),
+  deleteInspiration: id => ideas('delete', id),
+
   async getSettings() {
     return (await load()).settings;
   },
   getOpenAtLogin: () => ipcRenderer.invoke('settings:getOpenAtLogin'),
   getShortcutIssues: () => ipcRenderer.invoke('settings:shortcutIssues'),
   setOpenAtLogin: (enabled) => ipcRenderer.invoke('settings:setOpenAtLogin', enabled),
-  async saveSettings(settings) {
-    if (process.platform === 'darwin') {
-      const result = await ipcRenderer.invoke('settings:save', settings);
-      invalidateCache();
-      return result;
-    }
-    const result = await save({ settings });
-    if (!result.ok) return { ...result.data.settings, __error: result.reason };
-    return result.data.settings;
-  },
-  async getUpdateState() {
-    return ipcRenderer.invoke('update:getState');
-  },
-  async getFileSearchStatus(force = false) {
-    return ipcRenderer.invoke('search:status', force === true);
-  },
-  async initializeFileSearch() {
-    return ipcRenderer.invoke('search:initialize');
-  },
-  async searchFiles(query, options = {}) {
-    return ipcRenderer.invoke('search:query', String(query || ''), options || {});
-  },
-  async cancelFileSearch() {
-    return ipcRenderer.invoke('search:cancel');
-  },
+  saveSettings: patch => mutate('settings:save', patch),
+  getUpdateState: invoke('update:getState'),
+  getFileSearchStatus: (force = false) => ipcRenderer.invoke('search:status', force === true),
+  initializeFileSearch: invoke('search:initialize'),
+  searchFiles: (query, options = {}) => ipcRenderer.invoke('search:query', String(query || ''), options || {}),
+  cancelFileSearch: invoke('search:cancel'),
   yunxInspect: body => ipcRenderer.invoke('yunx:inspect', body || {}),
   yunxParse: body => ipcRenderer.invoke('yunx:parse', body || {}),
   yunxBrowse: body => ipcRenderer.invoke('yunx:browse', body || {}),
@@ -283,149 +151,83 @@ contextBridge.exposeInMainWorld('nativeAPI', {
   yunxStatus: body => ipcRenderer.invoke('yunx:status', body || {}),
   yunxStop: body => ipcRenderer.invoke('yunx:stop', body || {}),
   yunxAccount: body => ipcRenderer.invoke('yunx:account', body || {}),
-  async resolveMediaVideoProvider(value) {
-    return ipcRenderer.invoke('media:resolveVideoProvider', value || '');
-  },
-  async getMediaMusicSearchUrl(keyword) {
-    return ipcRenderer.invoke('media:musicSearchUrl', keyword || '');
-  },
-  async getMediaConfig() {
-    return ipcRenderer.invoke('media:getConfig');
-  },
-  async listLocalMedia(options = {}) {
-    return ipcRenderer.invoke('media:listLocal', options || {});
-  },
-  async favoriteLocalMedia(filePath, collection = '') {
-    return ipcRenderer.invoke('media:favoriteLocal', filePath || '', collection || '');
-  },
-  async createMediaCollection(location, kind, name) {
-    return ipcRenderer.invoke('media:createCollection', location || 'downloads', kind || 'video', name || '');
-  },
-  async renameMediaCollection(location, kind, currentName, nextName) {
-    return ipcRenderer.invoke('media:renameCollection', location || 'downloads', kind || 'video', currentName || '', nextName || '');
-  },
-  async deleteMediaCollection(location, kind, name) {
-    return ipcRenderer.invoke('media:deleteCollection', location || 'downloads', kind || 'video', name || '');
-  },
-  async openMediaCollection(location, kind, name) {
-    return ipcRenderer.invoke('media:openCollection', location || 'downloads', kind || 'video', name || '');
-  },
-  async moveLocalMedia(filePath, location, collection = '') {
-    return ipcRenderer.invoke('media:moveLocal', filePath || '', location || 'downloads', collection || '');
-  },
-  async deleteLocalMedia(filePath, location) {
-    return ipcRenderer.invoke('media:deleteLocal', filePath || '', location || 'downloads');
-  },
-  async deleteLocalMediaBatch(filePaths, location) {
-    return ipcRenderer.invoke('media:deleteLocalBatch', Array.isArray(filePaths) ? filePaths : [], location || 'downloads');
-  },
-  async deleteMediaDownloadHistoryItem(taskId, recordOnly = false) {
-    return ipcRenderer.invoke('media:deleteDownloadHistoryItem', taskId || '', !!recordOnly);
-  },
-  async deleteMediaDownloadHistoryBatch(taskIds, recordOnly = false) {
-    return ipcRenderer.invoke('media:deleteDownloadHistoryBatch', Array.isArray(taskIds) ? taskIds : [], !!recordOnly);
-  },
-  async mediaFileAction(action, filePath, taskId, location) {
-    return ipcRenderer.invoke('media:fileAction', action, filePath, taskId, location);
-  },
-  async clearMediaDownloadHistory() {
-    return ipcRenderer.invoke('media:clearDownloadHistory');
-  },
-  async cancelMediaDownloadTask(taskId) {
-    return ipcRenderer.invoke('media:cancelDownloadTask', taskId || '');
-  },
-  async setMediaDownloadTaskPaused(taskId, paused = true) {
-    return ipcRenderer.invoke('media:setDownloadTaskPaused', taskId || '', !!paused);
-  },
-  async openMediaPortal(url, downloadTarget = 'download', sourceText = '', autoSubmit = false, collection = '', qualityPreference = '', automationMode = '', originalSourceText = '') {
-    return ipcRenderer.invoke('media:openPortal', url || '', downloadTarget || 'download', sourceText || '', !!autoSubmit, collection || '', qualityPreference || '', automationMode || '', originalSourceText || '');
-  },
-  async resetMediaPortal(kind = '') {
-    return ipcRenderer.invoke('media:resetPortal', kind === 'audio' ? 'audio' : 'video');
-  },
-  async getBilibiliSessionStatus() {
-    return ipcRenderer.invoke('media:bilibiliSessionStatus');
-  },
+  resolveMediaVideoProvider: (value) => ipcRenderer.invoke('media:resolveVideoProvider', value || ''),
+  getMediaMusicSearchUrl: (keyword) => ipcRenderer.invoke('media:musicSearchUrl', keyword || ''),
+  getMediaConfig: invoke('media:getConfig'),
+  listLocalMedia: (options = {}) => ipcRenderer.invoke('media:listLocal', options || {}),
+  favoriteLocalMedia:
+    (filePath, collection = '') => ipcRenderer.invoke('media:favoriteLocal', filePath || '', collection || ''),
+  createMediaCollection:
+    (location, kind, name) => ipcRenderer.invoke('media:createCollection', location || 'downloads', kind || 'video', name || ''),
+  renameMediaCollection:
+    (location, kind, currentName, nextName) => ipcRenderer.invoke('media:renameCollection', location || 'downloads', kind || 'video', currentName || '', nextName || ''),
+  deleteMediaCollection:
+    (location, kind, name) => ipcRenderer.invoke('media:deleteCollection', location || 'downloads', kind || 'video', name || ''),
+  openMediaCollection:
+    (location, kind, name) => ipcRenderer.invoke('media:openCollection', location || 'downloads', kind || 'video', name || ''),
+  moveLocalMedia:
+    (filePath, location, collection = '') => ipcRenderer.invoke('media:moveLocal', filePath || '', location || 'downloads', collection || ''),
+  deleteLocalMedia:
+    (filePath, location) => ipcRenderer.invoke('media:deleteLocal', filePath || '', location || 'downloads'),
+  deleteLocalMediaBatch:
+    (filePaths, location) => ipcRenderer.invoke('media:deleteLocalBatch', Array.isArray(filePaths) ? filePaths : [], location || 'downloads'),
+  deleteMediaDownloadHistoryItem:
+    (taskId, recordOnly = false, snapshot) => ipcRenderer.invoke('media:deleteDownloadHistoryItem', taskId || '', !!recordOnly, snapshot),
+  deleteMediaDownloadHistoryBatch:
+    (taskIds, recordOnly = false, snapshot) => ipcRenderer.invoke('media:deleteDownloadHistoryBatch', Array.isArray(taskIds) ? taskIds : [], !!recordOnly, snapshot),
+  mediaFileAction: invoke('media:fileAction'),
+  clearMediaDownloadHistory: invoke('media:clearDownloadHistory'),
+  cancelMediaDownloadTask: (taskId) => ipcRenderer.invoke('media:cancelDownloadTask', taskId || ''),
+  setMediaDownloadTaskPaused:
+    (taskId, paused = true) => ipcRenderer.invoke('media:setDownloadTaskPaused', taskId || '', !!paused),
+  openMediaPortal:
+    (url, downloadTarget = 'download', sourceText = '', autoSubmit = false, collection = '', qualityPreference = '', automationMode = '', originalSourceText = '') => ipcRenderer.invoke('media:openPortal', url || '', downloadTarget || 'download', sourceText || '', !!autoSubmit, collection || '', qualityPreference || '', automationMode || '', originalSourceText || ''),
+  resetMediaPortal: (kind = '') => ipcRenderer.invoke('media:resetPortal', kind === 'audio' ? 'audio' : 'video'),
+  getBilibiliSessionStatus: invoke('media:bilibiliSessionStatus'),
   async downloadParsedMediaVideo(downloadTarget = 'download', collection = '', selection = 0) {
     const normalizedSelection = typeof selection === 'string' ? selection : Math.max(0, Number(selection) || 0);
     return ipcRenderer.invoke('media:downloadParsedVideo', downloadTarget || 'download', collection || '', normalizedSelection);
   },
-  async resumeMediaPortalAfterVerification() {
-    return ipcRenderer.invoke('media:resumeAfterVerification');
-  },
-  async downloadMediaMusicResult(url, downloadTarget = 'download', collection = '', preferredName = '') {
-    return ipcRenderer.invoke('media:downloadMusicResult', url || '', downloadTarget || 'download', collection || '', preferredName || '');
-  },
-  async previewMediaMusicResult(url) {
-    return ipcRenderer.invoke('media:previewMusicResult', url || '');
-  },
-  async downloadMediaMusicLyrics(url, preferredName = '') {
-    return ipcRenderer.invoke('media:downloadMusicLyrics', url || '', preferredName || '');
-  },
-  async openHighQualityMusic(query = '', downloadTarget = 'download', collection = '') {
-    return ipcRenderer.invoke('media:openHighQualityMusic', query || '', downloadTarget || 'download', collection || '');
-  },
+  resumeMediaPortalAfterVerification: invoke('media:resumeAfterVerification'),
+  downloadMediaMusicResult:
+    (url, downloadTarget = 'download', collection = '', preferredName = '') => ipcRenderer.invoke('media:downloadMusicResult', url || '', downloadTarget || 'download', collection || '', preferredName || ''),
+  previewMediaMusicResult: (url) => ipcRenderer.invoke('media:previewMusicResult', url || ''),
+  downloadMediaMusicLyrics:
+    (url, preferredName = '') => ipcRenderer.invoke('media:downloadMusicLyrics', url || '', preferredName || ''),
+  openHighQualityMusic:
+    (query = '', downloadTarget = 'download', collection = '') => ipcRenderer.invoke('media:openHighQualityMusic', query || '', downloadTarget || 'download', collection || ''),
   setMediaBrowserBounds(bounds = {}, visible = false, mode = 'browser', requestId = 0) {
     ipcRenderer.send('media:browserBounds', bounds || {}, !!visible, ['preview','verification'].includes(mode) ? mode : 'browser', Number(requestId)||0);
     return true;
   },
-  async getMediaBrowserState() {
-    return ipcRenderer.invoke('media:browserState');
-  },
-  async mediaBrowserAction(action) {
-    return ipcRenderer.invoke('media:browserAction', action || '');
-  },
-  async openMainNoteEditor(noteId) {
-    return ipcRenderer.invoke('main:openNoteEditor', noteId || '');
-  },
-  async selectMediaFolder(kind, currentPath) {
-    return ipcRenderer.invoke('dialog:selectMediaFolder', kind || 'download', currentPath || '');
-  },
-  async checkForUpdates() {
-    return ipcRenderer.invoke('update:check');
-  },
-  async downloadUpdate() {
-    return ipcRenderer.invoke('update:download');
-  },
-  async installUpdate() {
-    return ipcRenderer.invoke('update:install');
-  },
-  onUpdateState(callback) {
-    ipcRenderer.on('update:state', (_event, nextState) => callback(nextState || {}));
-  },
-  async setAlwaysOnTop(enabled) {
-    return ipcRenderer.invoke('window:setAlwaysOnTop', enabled);
-  },
-  async minimizeWindow() {
-    return ipcRenderer.invoke('window:minimize');
-  },
-  async toggleMaximizeWindow() {
-    return ipcRenderer.invoke('window:toggleMaximize');
-  },
-  async closeWindow() {
-    return ipcRenderer.invoke('window:close');
-  },
-  async beginWindowMove(point) {
-    return ipcRenderer.invoke('window:moveStart', point);
-  },
+  getMediaBrowserState: invoke('media:browserState'),
+  mediaBrowserAction: (action) => ipcRenderer.invoke('media:browserAction', action || ''),
+  openMainNoteEditor: (noteId) => ipcRenderer.invoke('main:openNoteEditor', noteId || ''),
+  selectMediaFolder:
+    (kind, currentPath) => ipcRenderer.invoke('dialog:selectMediaFolder', kind || 'download', currentPath || ''),
+  checkForUpdates: invoke('update:check'),
+  downloadUpdate: invoke('update:download'),
+  installUpdate: invoke('update:install'),
+  onUpdateState: payload('update:state'),
+  setAlwaysOnTop: invoke('window:setAlwaysOnTop'),
+  minimizeWindow: invoke('window:minimize'),
+  toggleMaximizeWindow: invoke('window:toggleMaximize'),
+  closeWindow: invoke('window:close'),
+  beginWindowMove: invoke('window:moveStart'),
   updateWindowMove(point) {
     ipcRenderer.send('window:moveMove', point);
   },
   endWindowMove() {
     ipcRenderer.send('window:moveEnd');
   },
-  async beginWindowResize(edge, point) {
-    return ipcRenderer.invoke('window:resizeStart', edge, point);
-  },
+  beginWindowResize: invoke('window:resizeStart'),
   updateWindowResize(point) {
     ipcRenderer.send('window:resizeMove', point);
   },
   endWindowResize() {
     ipcRenderer.send('window:resizeEnd');
   },
-  async selectStorageFolder(currentPath) {
-    return ipcRenderer.invoke('dialog:selectStorageFolder', currentPath || '');
-  },
+  selectStorageFolder: (currentPath) => ipcRenderer.invoke('dialog:selectStorageFolder', currentPath || ''),
   async exportUserDataPackage() {
     try {
       return await ipcRenderer.invoke('data:exportPackage');
@@ -442,12 +244,8 @@ contextBridge.exposeInMainWorld('nativeAPI', {
       return { ok: false, reason: error.message };
     }
   },
-  async revealUserDataFolder() {
-    return ipcRenderer.invoke('data:revealFolder');
-  },
-  async pickInspirationFiles() {
-    return ipcRenderer.invoke('dialog:pickInspirationFiles');
-  },
+  revealUserDataFolder: invoke('data:revealFolder'),
+  pickInspirationFiles: invoke('dialog:pickInspirationFiles'),
   getPathForFile(file) {
     try {
       return webUtils?.getPathForFile ? webUtils.getPathForFile(file) : '';
@@ -455,112 +253,59 @@ contextBridge.exposeInMainWorld('nativeAPI', {
       return '';
     }
   },
-  async openPath(filePath, taskId = '') {
-    return ipcRenderer.invoke('file:open', filePath, taskId);
-  },
-  async openExternal(url) {
-    return ipcRenderer.invoke('shell:openExternal', url || '');
-  },
-  async showItemInFolder(filePath) {
-    return ipcRenderer.invoke('file:showInFolder', filePath);
-  },
-  async openStickyNote(noteId) {
-    return ipcRenderer.invoke('sticky:open', noteId || '');
-  },
-  async getPinnedStickyIds() {
-    return ipcRenderer.invoke('sticky:getPinnedIds');
-  },
-  async toggleStickyNote(noteId) {
-    return ipcRenderer.invoke('sticky:toggle', noteId || '');
-  },
-  async createStickyNoteWindow(options = {}) {
-    return ipcRenderer.invoke('sticky:create', options || {});
-  },
+  openPath: (filePath, taskId = '', folder) => ipcRenderer.invoke('file:open', filePath, taskId, folder),
+  openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url || ''),
+  showItemInFolder: invoke('file:showInFolder'),
+  openStickyNote: (noteId) => ipcRenderer.invoke('sticky:open', noteId || ''),
+  getPinnedStickyIds: invoke('sticky:getPinnedIds'),
+  toggleStickyNote: (noteId) => ipcRenderer.invoke('sticky:toggle', noteId || ''),
+  createStickyNoteWindow: (options = {}) => ipcRenderer.invoke('sticky:create', options || {}),
   onPrepareStickyNote(callback) {
-    ipcRenderer.on('sticky:prepareNote', async (_event, id, source) => {
+    return listen('sticky:prepareNote', async (id, source) => {
       let ready = false;
       try { ready = !!(await callback(id, source)); }
       catch { /* A normal load will retry with the requested note. */ }
       ipcRenderer.send('sticky:prepared', ready);
     });
   },
-  getStickyNoteContext(id, source) {
-    return ipcRenderer.invoke('sticky:noteContext', id || '', source);
-  },
-  getStickyDraftContext() {
-    return ipcRenderer.invoke('sticky:draftContext');
-  },
-  async canPinStickyNote() {
-    return ipcRenderer.invoke('sticky:canPin');
-  },
+  getStickyNoteContext: (id, source) => ipcRenderer.invoke('sticky:noteContext', id || '', source),
+  getStickyDraftContext: invoke('sticky:draftContext'),
+  rememberStickyEdit: patch => ipcRenderer.send('sticky:rememberEdit',patch),
+  canPinStickyNote: invoke('sticky:canPin'),
   async backupStickyToClipboard(payload) {
     const result = await ipcRenderer.invoke('sticky:backupClipboard', payload || {});
     invalidateCache();
     return result;
   },
-  async closeAllStickyNotes() {
-    return ipcRenderer.invoke('sticky:closeAll');
-  },
-  async registerSavedStickyNote(noteId) {
-    return ipcRenderer.invoke('sticky:registerSaved', noteId || '');
-  },
-  async focusStickyWindow() {
-    return ipcRenderer.invoke('sticky:focusTop');
-  },
-  async getStickyPointerStatus() {
-    return ipcRenderer.invoke('sticky:pointerStatus');
-  },
-  async setStickyAspectRatio(ratio) {
-    return ipcRenderer.invoke('sticky:setAspectRatio', ratio || 0);
-  },
-  async fitStickyToImageLayout(layout) {
-    return ipcRenderer.invoke('sticky:fitImageLayout', layout || {});
-  },
-  async expandStickyVertically() {
-    return ipcRenderer.invoke('sticky:expandVertical');
-  },
-  async collapseStickyVertically(layout) {
-    return ipcRenderer.invoke('sticky:collapseVertical', layout || {});
-  },
-  async closeStickyWindow() {
-    return ipcRenderer.invoke('sticky:close');
-  },
-  async beginStickyResize(edge, point) {
-    return ipcRenderer.invoke('sticky:resizeStart', edge, point);
-  },
+  closeAllStickyNotes: invoke('sticky:closeAll'),
+  registerSavedStickyNote: (noteId) => ipcRenderer.invoke('sticky:registerSaved', noteId || ''),
+  focusStickyWindow: invoke('sticky:focusTop'),
+  getStickyPointerStatus: invoke('sticky:pointerStatus'),
+  setStickyAspectRatio: (ratio) => ipcRenderer.invoke('sticky:setAspectRatio', ratio || 0),
+  fitStickyToImageLayout: (layout) => ipcRenderer.invoke('sticky:fitImageLayout', layout || {}),
+  expandStickyVertically: invoke('sticky:expandVertical'),
+  collapseStickyVertically: (layout) => ipcRenderer.invoke('sticky:collapseVertical', layout || {}),
+  closeStickyWindow: invoke('sticky:close'),
+  beginStickyResize: invoke('sticky:resizeStart'),
   updateStickyResize(point) {
     ipcRenderer.send('sticky:resizeMove', point);
   },
   endStickyResize() {
     ipcRenderer.send('sticky:resizeEnd');
   },
-  async beginStickyMove(point) {
-    return ipcRenderer.invoke('sticky:moveStart', point);
-  },
+  beginStickyMove: invoke('sticky:moveStart'),
   updateStickyMove(point) {
     ipcRenderer.send('sticky:moveMove', point);
   },
   endStickyMove() {
     ipcRenderer.send('sticky:moveEnd');
   },
-  async captureScreenshot(options) {
-    return ipcRenderer.invoke('screenshot:capture', options || {});
-  },
-  async warmupScreenshot() {
-    return ipcRenderer.invoke('screenshot:warmup');
-  },
-  onScreenshotCaptured(callback) {
-    ipcRenderer.on('native-screenshot-captured', (_event, payload) => callback(payload));
-  },
-  onScreenshotSelectorInit(callback) {
-    ipcRenderer.once('screenshot-selector:init', (_event, payload) => callback(payload));
-  },
-  async screenshotSelectorReady() {
-    return ipcRenderer.invoke('screenshot-selector:ready');
-  },
-  async finishScreenshotSelection(rect) {
-    return ipcRenderer.invoke('screenshot-selector:done', rect);
-  },
+  captureScreenshot: (options) => ipcRenderer.invoke('screenshot:capture', options || {}),
+  warmupScreenshot: invoke('screenshot:warmup'),
+  onScreenshotCaptured: subscribe('native-screenshot-captured'),
+  onScreenshotSelectorInit: callback => listen('screenshot-selector:init', callback, { once: true }),
+  screenshotSelectorReady: invoke('screenshot-selector:ready'),
+  finishScreenshotSelection: invoke('screenshot-selector:done'),
   async readSystemClipboard() {
     const payload = await ipcRenderer.invoke('clipboard:readPayload');
     if (payload?.type === 'files' && payload.files?.length) {
@@ -568,117 +313,42 @@ contextBridge.exposeInMainWorld('nativeAPI', {
     }
     return clipboard.readText();
   },
-  async readClipboardPayload() {
-    return ipcRenderer.invoke('clipboard:readPayload');
-  },
-  async captureSystemClipboard() {
-    return ipcRenderer.invoke('clipboard:captureNow');
-  },
-  onClipboardRecords(callback) {
-    ipcRenderer.on('native-clipboard-records', (_event, packet) => {
-      // Keep mutations on complete, current data. Display updates need only
-      // the changed rows and their order, including across context isolation.
-      invalidateCache();
-      callback(packet);
-    });
-  },
-  onNoteRows(callback) {
-    ipcRenderer.on('native-note-rows', (_event, packet) => {
-      invalidateCache();
-      callback(packet);
-    });
-  },
-  getQuickSnapshot(version, firstPageSize, noteVersion) {
-    return ipcRenderer.invoke('quick:snapshot', version, firstPageSize, noteVersion);
-  },
-  onQuickRecords(callback) {
-    ipcRenderer.on('quick:records', (_event, packet) => {
-      // The display feed is read-only. A subsequent edit must load a fresh,
-      // complete snapshot instead of saving a partial view of the library.
-      invalidateCache();
-      callback(packet);
-    });
-  },
-  onQuickRefresh(callback) {
-    ipcRenderer.on('quick:refresh', () => {
-      invalidateCache();
-      callback();
-    });
-  },
+  readClipboardPayload: () => ipcRenderer.invoke('clipboard:readPayload', 'dataUrl'),
+  captureSystemClipboard: invoke('clipboard:captureNow'),
+  onClipboardRecords: callback => listen('native-clipboard-records', callback, { invalidate: true }),
+  onNoteRows: callback => listen('native-note-rows', callback, { invalidate: true }),
+  getQuickSnapshot: invoke('quick:snapshot'),
+  onQuickRecords: callback => listen('quick:records', callback, { invalidate: true }),
+  onQuickRefresh: callback => listen('quick:refresh', callback, { invalidate: true }),
   onDataRefresh(callback) {
-    ipcRenderer.on('native-data-refresh', () => {
-      invalidateCache();
-      callback();
-    });
+    const dispose = listen('native-data-refresh', callback, { invalidate: true });
     if (globalThis.location?.pathname.endsWith('/index.html')) ipcRenderer.send('main:dataReady');
+    return dispose;
   },
-  onSettingsChanged(callback) {
-    ipcRenderer.on('settings:changed', (_event, settings) => {
-      invalidateCache();
-      callback(settings || {});
-    });
-  },
-  onMediaDownloadsChanged(callback) {
-    ipcRenderer.on('media:downloadsChanged', (_event, payload) => callback(payload || {}));
-  },
-  onMediaDownloadProgress(callback) {
-    ipcRenderer.on('media:downloadProgress', (_event, payload) => callback(payload || {}));
-  },
-  onMediaBrowserState(callback) {
-    ipcRenderer.on('media:browserState', (_event, payload) => callback(payload || {}));
-  },
-  onMediaVideoParsed(callback) {
-    ipcRenderer.on('media:videoParsed', (_event, payload) => callback(payload || {}));
-  },
-  onMediaMusicResults(callback) {
-    ipcRenderer.on('media:musicResults', (_event, payload) => callback(payload || {}));
-  },
-  onMediaMusicPreviewReady(callback) {
-    ipcRenderer.on('media:musicPreviewReady', (_event, payload) => callback(payload || {}));
-  },
-  onMediaPortalProgress(callback) {
-    ipcRenderer.on('media:portalProgress', (_event, payload) => callback(payload || {}));
-  },
-  onStickyPinState(callback) {
-    ipcRenderer.on('native-sticky-pin-state', (_event, ids) => callback(Array.isArray(ids) ? ids : []));
-  },
-  onStickyLimit(callback) {
-    ipcRenderer.on('sticky:limit', (_event, message) => callback(String(message || '便签数量已达到上限。')));
-  },
-  onMainNavigate(callback) {
-    ipcRenderer.on('main:navigate', (_event, view) => callback(view));
-  },
-  onMainEditNote(callback) {
-    ipcRenderer.on('main:editNote', (_event, noteId) => callback(String(noteId || '')));
-  },
-  onFileSearchFocus(callback) {
-    ipcRenderer.on('search:focus', callback);
-  },
-  onMainSuspend(callback) {
-    ipcRenderer.on('main:suspend', callback);
-  },
-  onQuickHotkey(callback) {
-    ipcRenderer.on('quick:hotkey', (_event, parts) => callback(parts));
-  },
-  async hideQuickPanel() {
-    return ipcRenderer.invoke('quick:hide');
-  },
-  async showQuickPanel() {
-    return ipcRenderer.invoke('quick:show');
-  },
-  async setQuickEditorMode(enabled) {
-    return ipcRenderer.invoke('quick:setEditorMode', !!enabled);
-  },
-  async beginQuickWindowMove(point) {
-    return ipcRenderer.invoke('quick:moveStart', point);
-  },
+  onSettingsChanged: callback => listen('settings:changed', settings => callback(settings || {}), { invalidate: true }),
+  onMediaDownloadsChanged: payload('media:downloadsChanged'),
+  onMediaDownloadProgress: payload('media:downloadProgress'),
+  onMediaBrowserState: payload('media:browserState'),
+  onMediaVideoParsed: payload('media:videoParsed'),
+  onMediaMusicResults: payload('media:musicResults'),
+  onMediaMusicPreviewReady: payload('media:musicPreviewReady'),
+  onMediaPortalProgress: payload('media:portalProgress'),
+  onStickyPinState: subscribe('native-sticky-pin-state', ids => Array.isArray(ids) ? ids : []),
+  onStickyLimit: subscribe('sticky:limit', message => String(message || '便签数量已达到上限。')),
+  onMainNavigate: subscribe('main:navigate'),
+  onMainEditNote: subscribe('main:editNote', id => String(id || '')),
+  onFileSearchFocus: subscribe('search:focus'),
+  onMainSuspend: subscribe('main:suspend'),
+  onQuickHotkey: subscribe('quick:hotkey'),
+  hideQuickPanel: invoke('quick:hide'),
+  showQuickPanel: invoke('quick:show'),
+  setQuickEditorMode: (enabled) => ipcRenderer.invoke('quick:setEditorMode', !!enabled),
+  beginQuickWindowMove: invoke('quick:moveStart'),
   updateQuickWindowMove(point) {
     ipcRenderer.send('quick:moveMove', point);
   },
   endQuickWindowMove() {
     ipcRenderer.send('quick:moveEnd');
   },
-  async pasteClipboardToActiveTarget() {
-    return ipcRenderer.invoke('quick:pasteToActiveTarget');
-  },
+  pasteClipboardToActiveTarget: invoke('quick:pasteToActiveTarget'),
 });

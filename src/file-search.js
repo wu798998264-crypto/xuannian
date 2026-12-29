@@ -9,12 +9,7 @@ const EVERYTHING_SERVICE_NAME = `Everything (${EVERYTHING_INSTANCE})`;
 const MAX_QUERY_LENGTH = 240;
 const MAX_RESULTS = 2000;
 const DEFAULT_RESULTS = 300;
-const FILE_TYPE_EXTENSIONS = Object.freeze({
-  image: new Set(['jpg', 'jpeg', 'jpe', 'png', 'gif', 'bmp', 'webp', 'tif', 'tiff', 'ico', 'svg', 'heic', 'heif', 'avif', 'dng', 'raw', 'cr2', 'nef', 'arw']),
-  video: new Set(['mp4', 'm4v', 'mkv', 'mov', 'avi', 'wmv', 'flv', 'webm', 'mpeg', 'mpg', 'm2ts', 'mts', 'ts', '3gp', 'rm', 'rmvb', 'vob', 'ogv']),
-  audio: new Set(['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'oga', 'wma', 'ape', 'opus', 'aiff', 'aif', 'amr', 'mid', 'midi', 'alac']),
-  document: new Set(['txt', 'md', 'markdown', 'rtf', 'pdf', 'doc', 'docx', 'docm', 'dot', 'dotx', 'dotm', 'odt', 'ott', 'wps', 'xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx', 'xltm', 'csv', 'ods', 'ots', 'et', 'ppt', 'pptx', 'pptm', 'pps', 'ppsx', 'pot', 'potx', 'odp', 'otp', 'dps', 'pages', 'numbers', 'key', 'epub', 'mobi', 'azw', 'azw3', 'tex', 'xps', 'djvu', 'chm']),
-});
+const FILE_TYPE_EXTENSIONS = require('./file-types');
 const FILE_TYPE_SEARCH_TERMS = Object.freeze(Object.fromEntries(
   Object.entries(FILE_TYPE_EXTENSIONS).map(([kind, extensions]) => [kind, `ext:${[...extensions].join(';')}`]),
 ));
@@ -291,6 +286,7 @@ class FileSearchService {
     this.helperStdoutBuffer = '';
     this.helperPending = new Map();
     this.helperRequestId = 0;
+    this.catalogSupported = false;
   }
 
   windowsResourceDirectory() {
@@ -416,7 +412,9 @@ class FileSearchService {
       return;
     }
     if (fields[0] === 'E') {
-      pending.reject(new Error(decoded || '文件索引查询失败'));
+      const error = new Error(decoded || '文件索引查询失败');
+      if (decoded === 'INDEX_DISPATCH_TIMEOUT') error.code = 'INDEX_QUERY_TIMEOUT';
+      pending.reject(error);
       return;
     }
     try {
@@ -495,7 +493,7 @@ class FileSearchService {
     const encode = (value) => Buffer.from(String(value || ''), 'utf8').toString('base64');
     const fields = this.lastWindowsStatus?.indexedFields;
     const command = (probe ? ['P', requestId, encode(instance)] : [
-      'Q', requestId, encode(instance), encode(query), options.type,
+      options.catalog ? 'W' : 'Q', requestId, encode(instance), encode(query), options.type,
       options.sort, options.direction, options.limit, fields?.size === false ? '0' : '1',
       fields?.modified === false ? '0' : '1',
     ]).join('\t');
@@ -538,6 +536,7 @@ class FileSearchService {
       try {
         const probe = await this.queryWindowsHelper(engine, instance);
         if (typeof probe?.loaded === 'boolean') {
+          this.catalogSupported = probe.catalog === true;
           return { connected: probe.connected, loaded: probe.loaded, timedOut: probe.timedOut,
             indexedFields: { size: probe.size, modified: probe.modified } };
         }
@@ -583,7 +582,7 @@ class FileSearchService {
 
   async getWindowsStatus(options = {}) {
     const now = Date.now();
-    const freshness = this.lastWindowsStatus?.ready ? 30000 : 1200;
+    const freshness = this.lastWindowsStatus?.partial ? 4000 : this.lastWindowsStatus?.ready ? 30000 : 1200;
     if (!options.force && this.lastWindowsStatus && now - this.lastWindowsStatusAt < freshness) return this.lastWindowsStatus;
     if (!this.windowsStatusFlight) {
       this.windowsStatusFlight = this.probeWindowsStatus().finally(() => { this.windowsStatusFlight = null; });
@@ -599,10 +598,11 @@ class FileSearchService {
       return { platform: 'win32', engine: 'everything', status: 'error', ready: false, message: error.message };
     }
 
-    let loadingExternal = false;
+    let loadingExternal = false, externalBusy = false;
     if (this.activeWindowsInstance !== EVERYTHING_INSTANCE) {
       const existing = await this.windowsIndexStatus(engine, '');
       loadingExternal = existing.connected && !existing.loaded;
+      externalBusy = existing.timedOut;
       if (existing.loaded) {
         this.connectionFailures = 0;
         this.activeWindowsInstance = '';
@@ -618,6 +618,9 @@ class FileSearchService {
     // A live per-user client can answer directly. Only ask the service
     // manager about installation if that client is actually missing.
     let managed = await this.windowsIndexStatus(engine, EVERYTHING_INSTANCE);
+    if (!managed.loaded && this.catalogSupported && (managed.timedOut || (externalBusy && !managed.connected))) {
+      return this.catalogStatus();
+    }
     if (loadingExternal && !managed.connected) {
       // A user's separate Everything instance may need time to read its DB
       // after login. Do not offer installation or start a second client then.
@@ -738,6 +741,31 @@ class FileSearchService {
     return true;
   }
 
+  catalogStatus() {
+    this.lastWindowsStatusAt = Date.now();
+    this.lastWindowsStatus = {
+      platform: 'win32', engine: 'windows-search', status: 'ready', ready: true, partial: true,
+      message: '全盘索引暂未响应，正在使用 Windows 文件名索引，仅覆盖部分目录。',
+    };
+    return this.lastWindowsStatus;
+  }
+
+  async searchCatalog(engine, query, options, generation, canceled) {
+    const status = this.catalogStatus();
+    try {
+      const response = await this.queryWindowsHelper(engine, '', query, { ...options, catalog: true }, generation);
+      if (generation !== this.queryGeneration) return canceled();
+      const rows = response.results.filter(item => matchesResultType(item, options.type))
+        .sort((a, b) => compareResults(a, b, options.sort, options.direction));
+      return { ...status, query, results: rows.slice(0, options.limit).map(addFileType),
+        truncated: !!response.truncated || rows.length > options.limit, elapsedMs: response.elapsedMs };
+    } catch {
+      if (generation !== this.queryGeneration) return canceled();
+      return { ...status, query, status: 'error', ready: false, results: [], truncated: false, elapsedMs: 0,
+        message: '全盘和 Windows 索引暂未响应。将自动重试全盘搜索。' };
+    }
+  }
+
   async searchWindows(query, options, generation, retried = false) {
     const startedAt = Date.now();
     const canceled = () => ({ platform: 'win32', engine: 'everything', status: 'canceled', ready: true,
@@ -749,6 +777,7 @@ class FileSearchService {
     if (!status.ready) return { ...status, query, results: [], truncated: false, elapsedMs: 0 };
     const engine = this.windowsEngine || this.ensureWindowsEngineFiles();
     const instance = this.activeWindowsInstance ?? EVERYTHING_INSTANCE;
+    if (status.partial) return this.searchCatalog(engine, query, options, generation, canceled);
     try {
       const payload = await this.queryWindowsHelper(engine, instance, query, options, generation);
       if (generation !== this.queryGeneration) {
@@ -766,6 +795,7 @@ class FileSearchService {
       // Both transports use the same index. Reissuing a timed-out query via
       // es and probing/retrying it again used to block newer input for seconds.
       if (error.code === 'INDEX_QUERY_TIMEOUT') {
+        if (this.catalogSupported) return this.searchCatalog(engine, query, options, generation, canceled);
         this.lastWindowsStatus = null;
         return { platform: 'win32', engine: 'everything', status: 'error', ready: false, query, results: [],
           truncated: false, elapsedMs: Date.now() - startedAt, message: '文件索引响应超时，请稍后重试或缩小搜索范围' };

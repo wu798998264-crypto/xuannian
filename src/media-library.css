@@ -237,7 +237,8 @@ body.dark .media-batch-btn.select-all{border-color:rgba(121,164,255,.42);color:#
 .media-collection:hover,.media-collection.active{background:var(--panel-soft);color:var(--text)}
 .media-collection.active{font-weight:650}
 .media-list-shell{flex:1;min-height:0;overflow:hidden}
-.media-list{height:100%;overflow:auto;scrollbar-gutter:stable}
+.media-list{height:100%;overflow:auto;scrollbar-gutter:stable;overflow-anchor:none}
+.media-list .media-row{contain:layout style}
 .media-virtual-spacer{width:1px;pointer-events:none}
 .media-row{height:61px;position:relative;border-bottom:1px solid var(--media-soft-line);cursor:grab}
 .media-row:hover{background:var(--panel-soft)}

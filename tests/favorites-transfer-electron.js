@@ -154,6 +154,9 @@ async function runElectron(mode, archive, profile) {
   trace('Electron ready');
   const page = await waitFor(() => webContents.getAllWebContents().find(item =>
     !item.isLoading() && /\/index\.html(?:$|[?#])/.test(item.getURL())), 'production favorites interface');
+  // Unattended desktop runs can be fully occluded. Chromium otherwise defers
+  // decoding lazy thumbnails indefinitely, even after changing loading to eager.
+  page.setBackgroundThrottling(false);
   const evaluate = script => page.executeJavaScript(script);
   trace('Production renderer ready');
   await evaluate("localStorage.setItem('xuannian.onboarding.first-run.v1', 'seen')");
@@ -250,7 +253,11 @@ async function runElectron(mode, archive, profile) {
     const image = card?.querySelector('img.previewable-image');
     if (!image) throw Error('Favorite card has no image');
     image.loading = 'eager';
-    try { await image.decode(); } catch (error) { throw Error('Favorite preview failed: ' + image.src + ' (' + error + ')'); }
+    try {
+      await Promise.race([image.decode(), new Promise((_, reject) => setTimeout(() =>
+        reject(Error(JSON.stringify({complete:image.complete,visible:document.visibilityState,width:image.naturalWidth,
+          connected:image.isConnected,rect:image.getBoundingClientRect().width}))), 12000))]);
+    } catch (error) { throw Error('Favorite preview failed: ' + image.src + ' (' + error + ')'); }
     return {width: image.naturalWidth, height: image.naturalHeight, content: card.querySelector('.record-title')?.textContent};
   })()`);
   assert.equal(preview.content, sourceContent);

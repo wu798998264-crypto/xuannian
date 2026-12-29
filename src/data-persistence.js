@@ -2,9 +2,10 @@ const fs = require('fs');
 const path = require('path');
 
 function uniqueTargets(targets = []) {
+  if (!Array.isArray(targets) || !targets.length) throw new TypeError('Missing persistence target');
   const seen = new Set();
   return targets.filter((target) => {
-    if (!target) return false;
+    if (typeof target !== 'string' || !target.trim()) throw new TypeError('Invalid persistence target');
     const resolved = path.resolve(target);
     const key = process.platform === 'win32' ? resolved.toLocaleLowerCase('en-US') : resolved;
     if (seen.has(key)) return false;
@@ -37,8 +38,9 @@ function replaceFileSync(source, target) {
 async function createBackup(file) {
   try {
     await fs.promises.access(file, fs.constants.F_OK);
-  } catch {
-    return;
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
   }
   const backup = `${file}.bak`;
   const backupTemp = temporaryPath(backup, 'tmp');
@@ -51,7 +53,8 @@ async function createBackup(file) {
 }
 
 function createBackupSync(file) {
-  if (!fs.existsSync(file)) return;
+  try { fs.accessSync(file, fs.constants.F_OK); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
   const backup = `${file}.bak`;
   const backupTemp = temporaryPath(backup, 'tmp');
   try {
@@ -163,12 +166,15 @@ class CoalescedAtomicJsonWriter {
   }
 
   enqueue(targets, serialized) {
+    // Reject invalid requests before they can displace a valid pending write.
+    try { targets = uniqueTargets(targets); }
+    catch (error) { return Promise.reject(error); }
     const sequence = ++this.sequence;
     this.lastFailure = null;
     const promise = new Promise((resolve, reject) => {
       this.waiters.push({ sequence, resolve, reject });
     });
-    this.pending = { sequence, targets: uniqueTargets(targets), serialized };
+    this.pending = { sequence, targets, serialized };
     queueMicrotask(() => this.drain());
     return promise;
   }
@@ -229,7 +235,8 @@ class CoalescedAtomicJsonWriter {
           this.lastFailure = null;
           this.resolveWaiters(job.sequence);
         } catch (error) {
-          this.onError?.(error);
+          // Logging must never keep callers or the quit guard waiting forever.
+          try { Promise.resolve(this.onError?.(error)).catch(() => {}); } catch {}
           if (!this.pending) {
             this.lastFailure = { sequence: job.sequence, error };
             this.rejectWaiters(job.sequence, error);

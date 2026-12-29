@@ -1,5 +1,6 @@
 #import <Carbon/Carbon.h>
-#import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #define NAPI_VERSION 8
 #include <node_api.h>
 
@@ -84,10 +85,47 @@ static napi_value check(napi_env env, napi_callback_info info) {
     return result;
 }
 
+// A user click in the non-activating panel may paste only to the same
+// foreground app. Never activate another app or ask for permissions here.
+static napi_value frontmost(napi_env env, napi_callback_info info) {
+    napi_value value;
+    napi_create_int32(env, NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier, &value);
+    return value;
+}
+
+static napi_value paste(napi_env env, napi_callback_info info) {
+    size_t count = 1;
+    napi_value input, result;
+    int32_t pid = 0;
+    napi_get_cb_info(env, info, &count, &input, NULL, NULL);
+    BOOL ok = count == 1 && napi_get_value_int32(env, input, &pid) == napi_ok &&
+        pid > 0 && pid != NSProcessInfo.processInfo.processIdentifier &&
+        pid == NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier && AXIsProcessTrusted();
+    if (ok) {
+        CGEventRef down = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, true);
+        CGEventRef up = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, false);
+        ok = down && up;
+        if (ok) {
+            CGEventSetFlags(down, kCGEventFlagMaskCommand);
+            CGEventSetFlags(up, kCGEventFlagMaskCommand);
+            CGEventPostToPid(pid, down);
+            CGEventPostToPid(pid, up);
+        }
+        if (down) CFRelease(down);
+        if (up) CFRelease(up);
+    }
+    napi_get_boolean(env, ok, &result);
+    return result;
+}
+
 static napi_value initialize(napi_env env, napi_value exports) {
     napi_value function;
     napi_create_function(env, "available", NAPI_AUTO_LENGTH, check, NULL, &function);
     napi_set_named_property(env, exports, "available", function);
+    napi_create_function(env, "frontmost", NAPI_AUTO_LENGTH, frontmost, NULL, &function);
+    napi_set_named_property(env, exports, "frontmost", function);
+    napi_create_function(env, "paste", NAPI_AUTO_LENGTH, paste, NULL, &function);
+    napi_set_named_property(env, exports, "paste", function);
     return exports;
 }
 NAPI_MODULE(mac_shortcut_check, initialize)

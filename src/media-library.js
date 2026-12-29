@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { sameMediaFile, copyToFolder, moveUnique, movePathAcrossVolumes } = require('./media-files');
 
 const VIDEO_EXTENSIONS = new Set([
   'mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi', 'wmv', 'flv', 'mpeg', 'mpg', 'ts', 'm2ts',
@@ -17,81 +18,35 @@ const MEDIA_LIST_CACHE_TTL_MS = 3000;
 const mediaCollectionCache = new Map();
 const mediaFilesCache = new Map();
 
+// An invalidated promise can finish without publishing over its replacement.
+async function mediaScan(cache, key, force, read) {
+  const old = cache.get(key);
+  if (!force && old && old.until > Date.now()) return old.value;
+  const entry = { until: Infinity };
+  entry.value = read().then(value => {
+    entry.until = Date.now() + MEDIA_LIST_CACHE_TTL_MS;
+    return value;
+  }).catch(error => {
+    if (cache.get(key) === entry) cache.delete(key);
+    throw error;
+  });
+  cache.set(key, entry);
+  return entry.value;
+}
+
+async function entriesOf(directory) {
+  try { return await fs.promises.readdir(directory, { withFileTypes: true }); }
+  catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
 function invalidateMediaListCache() {
   mediaCollectionCache.clear();
   mediaFilesCache.clear();
 }
-const SEEKIN_UNIVERSAL_PORTAL = 'https://www.seekin.ai/zh/downloader/';
-const DLPANDA_PORTAL = 'https://dlpanda.com/zh-CN';
-const SEEKIN_PORTAL = Object.freeze({ url: SEEKIN_UNIVERSAL_PORTAL, label: 'Seekin' });
-const DLPANDA_PORTAL_ROUTE = Object.freeze({ url: DLPANDA_PORTAL, label: 'DLPanda', requiresVpn: true });
-
-const VIDEO_PROVIDERS = [
-  {
-    id: 'douyin',
-    label: '抖音',
-    hosts: ['douyin.com', 'iesdouyin.com'],
-    portalUrl: DLPANDA_PORTAL,
-    portals: [DLPANDA_PORTAL_ROUTE, { url: 'https://www.hellotik.app/zh/douyin', label: 'HelloTik' }],
-    autoDownloadQuality: 'highest',
-  },
-  {
-    id: 'tiktok',
-    label: 'TikTok',
-    hosts: ['tiktok.com'],
-    portalUrl: SEEKIN_UNIVERSAL_PORTAL,
-    portals: [SEEKIN_PORTAL, { url: DLPANDA_PORTAL, label: 'DLPanda', requiresVpn: true }],
-  },
-  {
-    id: 'bilibili',
-    label: '哔哩哔哩',
-    hosts: ['bilibili.com', 'b23.tv'],
-    portalUrl: SEEKIN_UNIVERSAL_PORTAL,
-    portals: [SEEKIN_PORTAL, { url: 'https://www.seekin.ai/zh/bilibili-downloader/', label: 'Seekin Bilibili' }],
-  },
-  {
-    id: 'xiaohongshu',
-    label: '小红书',
-    hosts: ['xiaohongshu.com', 'xhslink.com'],
-    portalUrl: SEEKIN_UNIVERSAL_PORTAL,
-    portals: [SEEKIN_PORTAL, { url: 'https://www.xiaohongshua.com/', label: 'Xiaohongshua' }],
-  },
-  {
-    id: 'kuaishou',
-    label: '快手',
-    hosts: ['kuaishou.com', 'gifshow.com', 'kwai.com'],
-    portalUrl: SEEKIN_UNIVERSAL_PORTAL,
-    portals: [SEEKIN_PORTAL, { url: 'https://www.hellotik.app/zh/kuaishou', label: 'HelloTik' }],
-  },
-  {
-    id: 'youtube',
-    label: 'YouTube',
-    hosts: ['youtube.com', 'youtu.be'],
-    portalUrl: SEEKIN_UNIVERSAL_PORTAL,
-    portals: [SEEKIN_PORTAL],
-  },
-  {
-    id: 'instagram',
-    label: 'Instagram',
-    hosts: ['instagram.com'],
-    portalUrl: SEEKIN_UNIVERSAL_PORTAL,
-    portals: [SEEKIN_PORTAL],
-  },
-  {
-    id: 'twitter',
-    label: 'Twitter / X',
-    hosts: ['twitter.com', 'x.com'],
-    portalUrl: SEEKIN_UNIVERSAL_PORTAL,
-    portals: [SEEKIN_PORTAL],
-  },
-  {
-    id: 'facebook',
-    label: 'Facebook',
-    hosts: ['facebook.com', 'fb.watch'],
-    portalUrl: SEEKIN_UNIVERSAL_PORTAL,
-    portals: [SEEKIN_PORTAL],
-  },
-];
+const { VIDEO_PROVIDERS, detectVideoProvider, extractHttpUrl, hostMatches, normalizedHost } = require('./video-providers');
 
 const PORTAL_HOSTS = new Set([
   'dlpanda.com',
@@ -112,32 +67,6 @@ function mediaKindForPath(filePath) {
 
 function isLyricsPath(filePath) {
   return LYRICS_EXTENSIONS.has(path.extname(String(filePath || '')).slice(1).toLowerCase());
-}
-
-function extractHttpUrl(value) {
-  const match = String(value || '').trim().match(/https?:\/\/[^\s<>"']+/i);
-  if (!match) return '';
-  return match[0].replace(/[，。！？、；：）】}>]+$/u, '');
-}
-
-function normalizedHost(value) {
-  return String(value || '').toLowerCase().replace(/^www\./, '');
-}
-
-function hostMatches(host, domains) {
-  return domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
-}
-
-function detectVideoProvider(value) {
-  const sourceUrl = extractHttpUrl(value);
-  if (!sourceUrl) return null;
-  try {
-    const host = normalizedHost(new URL(sourceUrl).hostname);
-    const provider = VIDEO_PROVIDERS.find((item) => hostMatches(host, item.hosts));
-    return provider ? { ...provider, sourceUrl } : null;
-  } catch {
-    return null;
-  }
 }
 
 function bilibiliEpisodeId(value) {
@@ -396,31 +325,67 @@ function sanitizeCollectionName(value) {
 }
 
 function mediaTypeDirectory(directory, kind) {
-  const folder = MEDIA_KIND_DIRECTORIES[kind];
+  const folder = MEDIA_LIBRARY_KINDS.includes(kind) && MEDIA_KIND_DIRECTORIES[kind];
   return folder ? path.join(String(directory || ''), folder) : '';
 }
 
 function mediaCollectionDirectory(directory, kind, collection = '') {
   const typeDirectory = mediaTypeDirectory(directory, kind);
+  if (!typeDirectory) return '';
   const name = sanitizeCollectionName(collection);
   return name ? path.join(typeDirectory, name) : typeDirectory;
 }
 
+// The configured root may itself be a user-selected mounted directory.
+// Descendants, however, must be ordinary folders, never junctions or links.
+function exactCollection(value) {
+  return typeof value === 'string' && sanitizeCollectionName(value) === value
+    && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value);
+}
+
+function ensureMediaDestination(root, kind, collection = '') {
+  if (!path.isAbsolute(root) || !MEDIA_LIBRARY_KINDS.includes(kind) || !exactCollection(collection)) {
+    throw new Error('媒体分类路径无效');
+  }
+  fs.mkdirSync(root, { recursive: true });
+  let directory = root;
+  for (const part of [MEDIA_KIND_DIRECTORIES[kind], collection].filter(Boolean)) {
+    directory = path.join(directory, part);
+    let stat = fs.lstatSync(directory, { throwIfNoEntry: false });
+    if (!stat) {
+      try { fs.mkdirSync(directory); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+      stat = fs.lstatSync(directory);
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('分类目录不可用');
+  }
+  return directory;
+}
+
+async function managedDirectory(root, target) {
+  const relative = path.relative(root, target);
+  if (!isPathInside(target, root)) return false;
+  let current = root;
+  for (const part of relative.split(path.sep)) {
+    current = path.join(current, part);
+    const stat = await fs.promises.lstat(current).catch(error => {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+    });
+    if (!stat?.isDirectory() || stat.isSymbolicLink()) return false;
+  }
+  return true;
+}
+
 async function scanMediaFilesInDirectory(directory, favorite, location, collection, remaining) {
   if (remaining <= 0) return [];
-  let entries;
-  try {
-    entries = await fs.promises.readdir(directory, { withFileTypes: true });
-  } catch {
-    return [];
-  }
+  const entries = await entriesOf(directory);
   const candidates = entries
     .filter((entry) => entry.isFile() && mediaKindForPath(entry.name) && !(favorite && isLyricsPath(entry.name)))
     .slice(0, remaining);
   const items = await mapWithConcurrency(candidates, 24, async (entry) => {
     const filePath = path.join(directory, entry.name);
     try {
-      const stat = await fs.promises.stat(filePath);
+      const stat = await fs.promises.lstat(filePath);
       if (!stat.isFile()) return null;
       return {
         path: filePath,
@@ -444,22 +409,11 @@ async function scanMediaFilesInDirectory(directory, favorite, location, collecti
 async function listCollectionNames(directory, kind, options = {}) {
   const typeDirectory = mediaTypeDirectory(directory, kind);
   if (!typeDirectory) return [];
-  const cacheKey = `${normalizedPathKey(typeDirectory)}\ncollections`;
-  const cached = mediaCollectionCache.get(cacheKey);
-  const now = Date.now();
-  if (!options.force && cached && cached.expiresAt > now) return cached.value;
-  let entries;
-  try {
-    entries = await fs.promises.readdir(typeDirectory, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  const value = entries
-    .filter((entry) => entry.isDirectory() && sanitizeCollectionName(entry.name) === entry.name)
-    .map((entry) => entry.name)
-    .sort((left, right) => left.localeCompare(right, 'zh-CN'));
-  mediaCollectionCache.set(cacheKey, { value, expiresAt: now + MEDIA_LIST_CACHE_TTL_MS });
-  return value;
+  return mediaScan(mediaCollectionCache, normalizedPathKey(typeDirectory), options.force, async () =>
+    (await managedDirectory(directory, typeDirectory) ? await entriesOf(typeDirectory) : [])
+      .filter(entry => entry.isDirectory() && sanitizeCollectionName(entry.name) === entry.name)
+      .map(entry => entry.name)
+      .sort((a, b) => a.localeCompare(b, 'zh-CN')));
 }
 
 async function listMediaCollections(directory, options = {}) {
@@ -478,19 +432,22 @@ async function listManagedMediaFiles(directory, favorite = false, limit = 100000
   for (const kind of MEDIA_LIBRARY_KINDS) {
     if (items.length >= maxItems) break;
     const typeDirectory = mediaTypeDirectory(root, kind);
+    if (!await managedDirectory(root, typeDirectory)) continue;
     const unclassified = await scanMediaFilesInDirectory(typeDirectory, favorite, location, '', maxItems - items.length);
-    items.push(...unclassified.filter((item) => item.kind === kind));
+    for (const item of unclassified) if (item.kind === kind) items.push(item);
     const collections = await listCollectionNames(root, kind, options);
     for (const collection of collections) {
       if (items.length >= maxItems) break;
+      const folder = mediaCollectionDirectory(root, kind, collection);
+      if (!await managedDirectory(root, folder)) continue;
       const collected = await scanMediaFilesInDirectory(
-        mediaCollectionDirectory(root, kind, collection),
+        folder,
         favorite,
         location,
         collection,
         maxItems - items.length,
       );
-      items.push(...collected.filter((item) => item.kind === kind));
+      for (const item of collected) if (item.kind === kind) items.push(item);
     }
   }
   return items;
@@ -503,55 +460,53 @@ async function scanMediaDirectory(directory, favorite = false, limit = 2500, opt
   const location = favorite ? 'favorites' : 'downloads';
   const items = await scanMediaFilesInDirectory(root, favorite, location, '', maxItems);
   const managed = await listManagedMediaFiles(root, favorite, maxItems - items.length, options);
-  items.push(...managed);
-  return items;
+  return items.concat(managed);
+}
+
+function matchFavoriteFiles(favorites) {
+  const matches = new Map();
+  const key = (name, size) => name.normalize('NFC').toLowerCase() + '\n' + size;
+  for (const file of favorites) {
+    // Include names assigned by copyToFolder on a collision.
+    const base = file.name.replace(/ \(\d+\)(?=\.[^.]+$)/, '');
+    for (const name of new Set([file.name, base])) {
+      const id = key(name, file.size);
+      if (!matches.has(id)) matches.set(id, []);
+      matches.get(id).push(file.path);
+    }
+  }
+  return async item => {
+    for (const other of matches.get(key(item.name, item.size)) || []) {
+      if (normalizedPathKey(other) === normalizedPathKey(item.path)) return true;
+      try { if (await sameMediaFile(item.path, other)) return true; }
+      catch { /* Unreadable or changing files are never confirmed duplicates. */ }
+    }
+    return false;
+  };
 }
 
 async function listMediaFiles(verifiedDownloads, favoriteDirectory, options = {}) {
-  // A shared download folder is never a source of truth. Only favorites are
-  // folder-based. Cache that scan separately from the completion registry.
-  const cacheKey = normalizedPathKey(favoriteDirectory);
-  const cached = mediaFilesCache.get(cacheKey);
-  const now = Date.now();
-  const favorites = !options.force && cached && cached.expiresAt > now
-    ? cached.value : await scanMediaDirectory(favoriteDirectory, true, 2500, options);
-  // Only the registry supplies immutable, already verified download arrays.
-  // Either a new verification or an expired favorite scan invalidates the join.
-  const entry = favorites === cached?.value ? cached : { value: favorites, expiresAt: now + MEDIA_LIST_CACHE_TTL_MS };
-  if (entry !== cached) mediaFilesCache.set(cacheKey, entry);
+  const key = normalizedPathKey(favoriteDirectory);
+  const entry = await mediaScan(mediaFilesCache, key, options.force, async () => ({
+    favorites: await scanMediaDirectory(favoriteDirectory, true, Infinity, options),
+  }));
   if (options.reuseVerified && entry.verified === verifiedDownloads && entry.items) return entry.items;
-  const downloads = Array.isArray(verifiedDownloads) ? verifiedDownloads.filter(item => item.location === 'downloads') : [];
-  const favoriteKeys = new Set(favorites.map((item) => normalizedPathKey(item.path)));
-  const favoriteSignatures = new Set(favorites.map((item) => `${String(item.name || '').toLowerCase()}\n${Number(item.size || 0)}`));
+  const favorites = entry.favorites;
+  const matches = matchFavoriteFiles(favorites);
   const seen = new Set();
-  const items = [];
-  for (const item of [...favorites, ...downloads]) {
-    if (!MEDIA_LIBRARY_KINDS.includes(item.kind)) continue;
-    const key = normalizedPathKey(item.path);
-    const unique = item.location + ":" + key;
-    if (seen.has(unique)) continue;
-    seen.add(unique);
-    const signature = `${String(item.name || '').toLowerCase()}\n${Number(item.size || 0)}`;
-    items.push({ ...item, favorite: item.favorite || favoriteKeys.has(key) || favoriteSignatures.has(signature) });
+  const downloads = [];
+  // A shared Downloads directory never determines what belongs to this app.
+  for (const item of Array.isArray(verifiedDownloads) ? verifiedDownloads : []) {
+    if (item.location !== 'downloads' || !MEDIA_LIBRARY_KINDS.includes(item.kind)) continue;
+    const id = normalizedPathKey(item.path);
+    if (!seen.has(id)) downloads.push(item);
+    seen.add(id);
   }
-  const value = items.sort((left, right) => Number(right.modifiedAt || 0) - Number(left.modifiedAt || 0));
-  if (options.reuseVerified) {
-    entry.verified = verifiedDownloads;
-    entry.items = value;
-  }
-  return value;
-}
-
-function collisionFreePath(directory, filename) {
-  const extension = path.extname(filename);
-  const stem = path.basename(filename, extension);
-  let candidate = path.join(directory, filename);
-  let suffix = 2;
-  while (fs.existsSync(candidate)) {
-    candidate = path.join(directory, `${stem} (${suffix})${extension}`);
-    suffix += 1;
-  }
-  return candidate;
+  const joined = await mapWithConcurrency(downloads, 3, async item =>
+    item.favorite || !await matches(item) ? item : { ...item, favorite: true });
+  const items = favorites.concat(joined).sort((a, b) => b.modifiedAt - a.modifiedAt);
+  if (options.reuseVerified) Object.assign(entry, { verified: verifiedDownloads, items });
+  return items;
 }
 
 async function copyMediaToFavorites(sourcePath, favoriteDirectory, collection = '') {
@@ -572,112 +527,91 @@ async function copyMediaToFavorites(sourcePath, favoriteDirectory, collection = 
   }
   if (!stat.isFile()) return { ok: false, reason: '只能收藏媒体文件' };
   const kind = mediaKindForPath(source);
-  const targetRoot = mediaCollectionDirectory(destinationRoot, kind, collection);
-  await fs.promises.mkdir(targetRoot, { recursive: true });
+  if (!exactCollection(collection)) return { ok: false, reason: '收藏夹名称无效' };
+  const targetRoot = ensureMediaDestination(destinationRoot, kind, collection);
   const sourceKey = normalizedPathKey(source);
   const rootKey = `${normalizedPathKey(destinationRoot)}${path.sep}`;
   if (sourceKey.startsWith(rootKey)) return { ok: true, path: source, alreadyFavorite: true };
 
-  const sameNameTarget = path.join(targetRoot, path.basename(source));
-  try {
-    const existing = await fs.promises.stat(sameNameTarget);
-    if (existing.isFile() && existing.size === stat.size) {
-      return { ok: true, path: sameNameTarget, alreadyFavorite: true };
-    }
-  } catch {}
-
-  const target = collisionFreePath(targetRoot, path.basename(source));
-  await fs.promises.copyFile(source, target, fs.constants.COPYFILE_EXCL);
-  await fs.promises.utimes(target, stat.atime, stat.mtime).catch(() => {});
-  invalidateMediaListCache();
-  return { ok: true, path: target, alreadyFavorite: false };
+  const result = await copyToFolder(source, targetRoot);
+  if (!result.alreadyFavorite) invalidateMediaListCache();
+  return result;
 }
 
 async function createMediaCollection(directory, kind, name) {
   const root = String(directory || '').trim();
   const collection = sanitizeCollectionName(name);
-  if (!root || !path.isAbsolute(root) || !MEDIA_KIND_DIRECTORIES[kind]) return { ok: false, reason: '收藏夹参数无效' };
-  if (!collection) return { ok: false, reason: '请输入有效的收藏夹名称' };
-  const target = mediaCollectionDirectory(root, kind, collection);
-  if (fs.existsSync(target)) return { ok: false, reason: '同名收藏夹已存在' };
-  await fs.promises.mkdir(target, { recursive: false }).catch(async (error) => {
-    if (error?.code !== 'ENOENT') throw error;
-    await fs.promises.mkdir(path.dirname(target), { recursive: true });
-    await fs.promises.mkdir(target, { recursive: false });
-  });
+  if (!root || !path.isAbsolute(root) || !MEDIA_LIBRARY_KINDS.includes(kind)) return { ok: false, reason: '收藏夹参数无效' };
+  if (!collection || !exactCollection(name)) return { ok: false, reason: '请输入有效的收藏夹名称' };
+  const parent = ensureMediaDestination(root, kind);
+  const target = path.join(parent, collection);
+  try { await fs.promises.mkdir(target); }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    return { ok: false, reason: '同名收藏夹已存在' };
+  }
   invalidateMediaListCache();
   return { ok: true, name: collection, path: target };
 }
 
-async function renameMediaCollection(directory, kind, currentName, nextName) {
+async function renameMediaCollection(directory, kind, currentName, nextName, onMove) {
   const root = String(directory || '').trim();
   const current = sanitizeCollectionName(currentName);
   const next = sanitizeCollectionName(nextName);
-  if (!root || !path.isAbsolute(root) || !MEDIA_KIND_DIRECTORIES[kind] || !current || !next) {
+  if (!root || !path.isAbsolute(root) || !MEDIA_LIBRARY_KINDS.includes(kind) || !current || !next || !exactCollection(currentName) || !exactCollection(nextName)) {
     return { ok: false, reason: '收藏夹名称无效' };
   }
   if (current === next) return { ok: true, name: current, unchanged: true };
   const source = mediaCollectionDirectory(root, kind, current);
   const target = mediaCollectionDirectory(root, kind, next);
-  if (!fs.existsSync(source)) return { ok: false, reason: '收藏夹已不存在' };
+  if (!await managedDirectory(root, source)) return { ok: false, reason: '收藏夹已不存在或目录不可用' };
   if (fs.existsSync(target)) return { ok: false, reason: '同名收藏夹已存在' };
   await fs.promises.rename(source, target);
+  onMove?.(source, target);
   invalidateMediaListCache();
   return { ok: true, name: next, path: target };
 }
 
-async function movePathAcrossVolumes(source, target) {
-  try {
-    await fs.promises.rename(source, target);
-  } catch (error) {
-    if (error?.code !== 'EXDEV') throw error;
-    const stat = await fs.promises.lstat(source);
-    if (stat.isDirectory()) {
-      await fs.promises.cp(source, target, { recursive: true, force: false, errorOnExist: true });
-      await fs.promises.rm(source, { recursive: true, force: false });
-    } else {
-      await fs.promises.copyFile(source, target, fs.constants.COPYFILE_EXCL);
-      await fs.promises.unlink(source);
-    }
-  }
-}
-
-async function moveMediaToCollection(sourcePath, directory, collection = '') {
+async function moveMediaToCollection(sourcePath, directory, collection = '', onMove) {
   const source = String(sourcePath || '').trim();
   const root = String(directory || '').trim();
   const kind = mediaKindForPath(source);
   if (!source || !path.isAbsolute(source) || !root || !path.isAbsolute(root) || !kind || !isPathInside(source, root)) {
     return { ok: false, reason: '媒体文件或目录无效' };
   }
-  const targetRoot = mediaCollectionDirectory(root, kind, collection);
-  await fs.promises.mkdir(targetRoot, { recursive: true });
+  const file = await fs.promises.lstat(source).catch(() => null);
+  if (!file?.isFile()) return { ok: false, reason: '文件已被移动或删除' };
+  const parent = path.dirname(source);
+  if (!exactCollection(collection) || (normalizedPathKey(parent) !== normalizedPathKey(root) && !await managedDirectory(root, parent))) {
+    return { ok: false, reason: '媒体分类路径无效' };
+  }
+  const targetRoot = ensureMediaDestination(root, kind, collection);
   if (normalizedPathKey(path.dirname(source)) === normalizedPathKey(targetRoot)) {
     return { ok: true, path: source, unchanged: true };
   }
-  const target = collisionFreePath(targetRoot, path.basename(source));
-  await movePathAcrossVolumes(source, target);
+  const target = await moveUnique(source, targetRoot, onMove);
   invalidateMediaListCache();
   return { ok: true, path: target };
 }
 
-async function deleteMediaCollection(directory, kind, name) {
+async function deleteMediaCollection(directory, kind, name, onMove) {
   const root = String(directory || '').trim();
   const collection = sanitizeCollectionName(name);
-  if (!root || !path.isAbsolute(root) || !MEDIA_KIND_DIRECTORIES[kind] || !collection) {
+  if (!root || !path.isAbsolute(root) || !MEDIA_LIBRARY_KINDS.includes(kind) || !collection || !exactCollection(name)) {
     return { ok: false, reason: '收藏夹参数无效' };
   }
   const source = mediaCollectionDirectory(root, kind, collection);
-  if (!fs.existsSync(source)) return { ok: false, reason: '收藏夹已不存在' };
+  if (!await managedDirectory(root, source)) return { ok: false, reason: '收藏夹已不存在或目录不可用' };
   const entries = await fs.promises.readdir(source, { withFileTypes: true });
-  const targetRoot = mediaCollectionDirectory(root, kind, '');
-  await fs.promises.mkdir(targetRoot, { recursive: true });
+  const targetRoot = ensureMediaDestination(root, kind);
   let moved = 0;
   let preserved = 0;
   let folders = 0;
   let otherFiles = 0;
   for (const entry of entries) {
     const sourcePath = path.join(source, entry.name);
-    await movePathAcrossVolumes(sourcePath, collisionFreePath(targetRoot, entry.name));
+    await moveUnique(sourcePath, targetRoot, onMove);
+    invalidateMediaListCache();
     preserved += 1;
     if (entry.isDirectory()) folders += 1;
     else if (entry.isFile() && mediaKindForPath(entry.name) === kind) moved += 1;
@@ -718,6 +652,8 @@ module.exports = {
   invalidateMediaListCache,
   mediaKindForPath,
   mediaCollectionDirectory,
+  ensureMediaDestination,
+  managedDirectory,
   movePathAcrossVolumes,
   moveMediaToCollection,
   musicSearchUrl,

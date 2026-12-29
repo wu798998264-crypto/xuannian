@@ -3,19 +3,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const { createHash } = require('node:crypto');
 const { CancellationToken } = require('builder-util-runtime');
 const { downloadReleaseFile } = require('../src/release-download.cjs');
 const feed = require('../src/release-feed.cjs');
-const { createRequire } = require('node:module');
-const file = path.resolve(__dirname,'../src/main.js');
-const local = createRequire(file);
-const main = fs.readFileSync(file,'utf8');
-const code = main.slice(main.indexOf('let updateCheckTimer'),main.indexOf('let alwaysOnTop')) +
-  main.slice(main.indexOf('const UPDATE_OWNER'),main.indexOf('function configureStableUserDataPath')) +
-  main.slice(main.indexOf('function publicUpdateState()'),main.indexOf("process.on('uncaughtException'"));
+const { stableVersion, isNewerRelease } = require('../src/release-version');
+const createUpdates = require('../src/main/updates');
 const repo = 'https://github.com/wu798998264-crypto/xuannian/releases';
 const bytes = Buffer.from('test release bytes, never launched');
 const sha512 = createHash('sha512').update(bytes).digest('base64');
@@ -35,7 +29,7 @@ async function exercise(platform,arch,manual) {
   fs.mkdirSync(path.dirname(destination));
   const updater = new EventEmitter();
   const calls = [], launches = [], checks = [], events = [];
-  let saved = true, stopped = false;
+  let saved = true, stopped = false, backupFails = false;
   const token = new CancellationToken();
   updater.httpExecutor={download:async()=>{throw Error('unexpected transfer')}};
   updater.setFeedURL=({provider})=>checks.push(provider);
@@ -67,16 +61,32 @@ async function exercise(platform,arch,manual) {
     if(calls.length===2)return new Response(bytes.subarray(9),{status:206,headers:{'Content-Range':'bytes 9-'+(bytes.length-1)+'/'+bytes.length}});
     return new Response(bytes);
   };
-  const ctx = {require:id=>id==='electron'?{net:{},session:{fromPartition(){}}}:local(id),process:{platform,arch,env:{}},
-    autoUpdater:updater,fs,path,Buffer,AbortController,AbortSignal,app:{getVersion:()=>'9.3.4',getPath:()=>dir,isPackaged:true},
-    runtimeLog:line=>events.push(line),mainWindow:null,sleep:async()=>{},isQuitting:false,
-    stopClipboardWatcher:()=>{stopped=true},startClipboardWatcher:()=>{stopped=false},
-    flushDataWrites:async()=>{},dataWriter:{hasPending:()=>!saved},recordsWriter:{hasPending:()=>false},
-    loadData:()=>({}),storageFileForData:()=>'',backupStartupData:()=>{},
-    shell:{openPath:async file=>{launches.push(file);return ''},showItemInFolder:file=>launches.push(file)},
-    testFetch:fetchUpdate,manual};
-  vm.runInNewContext(code+'\nreleaseFetch=testFetch;updateState.manualInstall=manual;',ctx);
+  let migrating = false, flushes = 0, loads = 0;
+  const ctx = createUpdates({
+    session: { isQuitting: false }, windows: { mainWindow: null },
+    shortcuts: { preferences: {
+      isSaving: () => migrating,
+      async flush() { assert(!stopped); flushes++; },
+    } },
+    clipboard: { stopClipboardWatcher: () => { stopped = true; }, startClipboardWatcher: () => { stopped = false; } },
+    store: { flushDataWrites: async () => {}, dataWriter: { hasPending: () => !saved },
+      recordsWriter: { hasPending: () => false }, loadData: () => ({}), storageFileForData: () => '' },
+    migration: { backupStartupData(_file, required) {
+      assert.equal(required,true);
+      if (backupFails) throw Object.assign(Error('drive full'), {code:'ENOSPC'});
+    } },
+  }, {
+    ipcMain: { handle() {} }, loadUpdater: () => { loads++; return updater; }, fetchImpl: fetchUpdate, sleep: async () => {},
+    app: { getVersion: () => '9.3.4', getPath: () => dir, isPackaged: true },
+    runtime: { platform, arch, env: manual && platform === 'win32' ? { PORTABLE_EXECUTABLE_FILE: portable } : {} },
+    runtimeLog: line => events.push(line),
+    shell: { openPath: async file => { launches.push(file); return ''; }, showItemInFolder: file => launches.push(file) },
+  });
+  ctx.initializeAutoUpdater();
+  ctx.dispose();
+  assert.equal(loads, 0, 'startup should not load the installer');
   assert.equal((await ctx.checkForAppUpdates()).status,'available');
+  assert.equal(loads, manual ? 0 : 1, 'load once on the first installed update check');
   if(!manual)assert.deepEqual(checks,['generic','github']);
   const p=ctx.downloadAppUpdate();
   assert.equal(p,ctx.downloadAppUpdate(),'two clicks must use one transfer');
@@ -93,6 +103,18 @@ async function exercise(platform,arch,manual) {
   assert.equal(await ctx.installAppUpdate(),false);
   assert(!stopped && !launches.length,'unsaved records must block installation');
   saved=true;
+  migrating=true;
+  assert.equal(await ctx.installAppUpdate(),false);
+  assert.equal(flushes,1);
+  assert(!stopped && !launches.length,'new storage migration must prevent installation');
+  migrating=false;
+  if (!manual) {
+    backupFails=true;
+    assert.equal(await ctx.installAppUpdate(),false);
+    assert(!stopped && !launches.length, 'backup failure must restore clipboard capture and prevent installation');
+    assert.equal(ctx.publicUpdateState().status,'downloaded');
+    backupFails=false;
+  }
   fs.writeFileSync(result.downloadedFile,Buffer.alloc(bytes.length));
   assert.equal(await ctx.installAppUpdate(),false);
   assert.equal(ctx.publicUpdateState().retryAction,'download');
@@ -101,10 +123,23 @@ async function exercise(platform,arch,manual) {
   assert.equal(fresh.status,'downloaded');
   assert.equal(await ctx.installAppUpdate(),true);
   assert.deepEqual(launches,manual?[fresh.downloadedFile]:[[true,true]]);
+  if (!manual) {
+    assert.equal(await ctx.installAppUpdate(), false, 'a double click cannot launch a second installer');
+    updater.emit('error',Error('installer refused'));
+    assert.equal(ctx.publicUpdateState().retryAction,'download');
+    assert(!stopped, 'an asynchronous failure must restore clipboard capture');
+  }
   console.log('UPDATE_OK',platform,arch,manual?'manual':'installed',name);
 }
 
 async function integrity(){
+  for(const invalid of ['9.4','9.3.5-rc.1','10.0.1-beta','99.0.1+dev','9.00.0','9.4.2.1','9007199254740992.0.0',1,null,['10.0.0']]){
+    assert.throws(()=>stableVersion(invalid));
+    assert(!isNewerRelease(invalid,'9.3.4'));
+  }
+  assert(isNewerRelease('v9.10.0','9.9.20'));
+  assert(!isNewerRelease('9.4.0','9.4.0'));
+  assert(!isNewerRelease('9.4.999','10.1.2'));
   const url=repo+'/download/v10.0.0/'+portable;
   const apiAsset={name:portable,browser_download_url:url,size:bytes.length,digest:'sha256:'+sha256};
   const lookup=fetchImpl=>feed.manualRelease({platform:'win32',arch:'x64',newer:()=>true,fetchImpl});
@@ -131,6 +166,21 @@ async function integrity(){
   fs.writeFileSync(partial,bytes.subarray(0,5));
   await downloadReleaseFile({...options,fetchImpl:async()=>new Response(bytes)});
   assert.deepEqual(fs.readFileSync(destination),bytes,'server ignored Range: rewrite, do not append');
+  fs.unlinkSync(destination);
+  const raced = await downloadReleaseFile({...options,allowNumbered:true,fetchImpl:async()=>{
+    fs.writeFileSync(destination,'unrelated');
+    return new Response(bytes);
+  }});
+  assert.equal(path.basename(raced),'target (1).exe');
+  assert.equal(fs.readFileSync(destination,'utf8'),'unrelated');
+  assert.deepEqual(fs.readFileSync(raced),bytes);
+  assert(!fs.existsSync(partial));
+  await assert.rejects(downloadReleaseFile({...options,fetchImpl:async()=>new Response(bytes)}),{code:'EEXIST'});
+  assert.equal(fs.readFileSync(destination,'utf8'),'unrelated');
+  assert.deepEqual(fs.readFileSync(partial),bytes);
+  const recovered = await downloadReleaseFile({...options,allowNumbered:true,fetchImpl:()=>assert.fail('complete part should be reused')});
+  assert.equal(path.basename(recovered),'target (2).exe');
+  assert.deepEqual(fs.readFileSync(recovered),bytes);
   console.log('UPDATE_INTEGRITY_OK API fallback, wrong versions, bad checksum, expired range, server ignored Range');
 }
 (async()=>{

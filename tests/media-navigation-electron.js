@@ -203,6 +203,18 @@ async function verify(){
   assert.equal(await run(()=>filteredMediaItems('downloads').length),13);
   await open('favorites');
   await select('favorites','all');
+  await frame();
+  assert.deepEqual(await run(()=>{
+    const row=document.querySelector('#mediaFavoritesList [data-media-row]');
+    const item=filteredMediaItems('favorites')[0];
+    const count=testDrags.length;
+    const transfer=new DataTransfer();
+    row.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:transfer}));
+    const pending=testDrags.length===count&&transfer.getData('text/x-xuannian-media-path')===item.path;
+    for(let i=0;i<2;i++)document.dispatchEvent(new DragEvent('dragleave',{clientX:0,clientY:10}));
+    row.dispatchEvent(new DragEvent('dragend',{bubbles:true}));
+    return [pending,testDrags.length-count,testDrags.at(-1)?.[0]===item.path,state.media.draggedFavoritePath];
+  }),[true,1,true,''],'drag an item out of favorites only once, then clear the internal drop target');
   await run(async()=>{
     for(const type of ['audio','video']){
       testMedia.collections.favorites[type].push('同名');
@@ -222,7 +234,12 @@ async function verify(){
   for(const [width,height] of [[1180,780],[935,670],[820,600],[735,560],[660,560],[620,560],[560,560]]){
     console.log('checking navigation at',width,height);
     win.setSize(width,height);
-    await wait(65);
+    const deadline=Date.now()+3500;
+    while(!await run((w,h)=>innerWidth===w&&innerHeight===h,width,height)){
+      if(Date.now()>=deadline)throw Error('Renderer did not resize to '+width+' x '+height);
+      await wait(16);
+    }
+    await frame();
     for(const tab of ['downloads','favorites','audio','video']){
       await open(tab);
       await geometry(width,tab);

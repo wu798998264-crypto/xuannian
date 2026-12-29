@@ -75,6 +75,11 @@ hooks.install=options=>install({...options,parserModule:pathToFileURL(path.join(
   progress:p=>{events.push({...p});options.progress(p);},
   completed:t=>{events.push({...t,status:'completed'});return options.completed(t);}});
 app.whenReady().then(()=>session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_,done)=>done({cancel:true})));
+app.setPath('temp',temp);
+const storeModule=require.resolve(path.join(root,'src/main/store'));
+const createStore=require(storeModule);
+let store;
+require.cache[storeModule].exports=services=>(store=createStore(services));
 require(path.join(root,'src/main'));
 let win;
 async function until(read,key,timeout=14000){
@@ -268,6 +273,24 @@ async function run(){
   await ui(()=>{document.querySelector('[data-yunx-output]').value='audio'});
   start=events.length;await click('[data-yunx-download]');
   const audio=await finished(start);assert.equal(audio.at(-1).kind,'audio');assert(audio.some(t=>t.phase==='converting'));
+  // A real quit request can be declined if the durable save fails. The same
+  // renderer and parser must still work after the error dialog is dismissed.
+  const dialog=require('electron').dialog;
+  const before=dialog.showErrorBox,flush=store.flushDataWrites,pending=store.dataWriter.hasPending;
+  let rejected=false;
+  try{
+    dialog.showErrorBox=title=>{rejected=title==='玄念暂未退出';};
+    store.dataWriter.hasPending=()=>true;
+    store.flushDataWrites=async()=>{throw Error('synthetic write failure');};
+    app.quit();
+    await until(()=>rejected,'blocked quit');
+  }finally{
+    store.dataWriter.hasPending=pending;
+    store.flushDataWrites=flush;
+    dialog.showErrorBox=before;
+  }
+  assert(!win.isDestroyed());
+  console.log('CANCELLED_QUIT_OK same renderer alive after a rejected save');
   await parse('fast-play');
   start=events.length;
   await click('.yunx-play-preview');
@@ -276,8 +299,24 @@ async function run(){
   assert.equal(requests.filter(t=>t.url==='/fast-play.mp4'&&!t.range).length,1);
   await click('[data-yunx-download]');
   const fromPreview=await finished(start);
+  const previewUrl=await ui(()=>document.querySelector('[data-yunx-preview] video').src);
+  const previewFile=require('node:url').fileURLToPath(previewUrl);
+  assert(previewFile.startsWith(temp+path.sep));
+  const originalFile=path.join(path.dirname(previewFile),'source.bin');
+  if(fs.existsSync(originalFile)&&process.platform==='win32'){
+    assert.equal(fs.statSync(originalFile,{bigint:true}).ino,fs.statSync(previewFile,{bigint:true}).ino);
+  }
+  await until(()=>ui(()=>document.querySelector('[data-yunx-preview] video')?.videoWidth>0),'playable preview metadata');
+  await ui(()=>{window.retiredVideo=document.querySelector('[data-yunx-preview] video');});
+
   assert.equal(requests.filter(t=>t.url==='/fast-play.mp4'&&!t.range).length,1);
   assert(fromPreview.at(-1).fromCache&&fromPreview.some(t=>t.phase==='saving'&&t.receivedBytes>0));
+  await click('#mediaClearVideoInput');
+  await until(()=>ui(()=>!window.retiredVideo.isConnected&&!window.retiredVideo.hasAttribute('src')),'released old player');
+  await until(()=>!fs.readdirSync(temp).some(name=>name.startsWith('xuannian-video-')),'released private workspaces');
+  assert(!fs.existsSync(previewFile));
+  assert(fs.existsSync(fromPreview.at(-1).path));
+  console.log('PREVIEW_STORAGE_OK released player, private folders and source aliases, preserved all published files');
   const history=JSON.parse(fs.readFileSync(path.join(app.getPath('userData'),'xuannian-media-download-history.json'),'utf8'));
   assert.equal(history.items.length,7);assert(history.items.every(t=>t.status==='completed'&&fs.existsSync(t.path)));
   assert.deepEqual(errors,[]);

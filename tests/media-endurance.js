@@ -35,10 +35,14 @@ async function run() {
     height: 820,
     webPreferences: { backgroundThrottling: false },
   });
-  await window.loadFile(path.join(__dirname, '..', 'index.html'));
+  window.webContents.on('console-message', details => {
+    if (details.level === 'error') console.error(details.message, details.sourceId, details.lineNumber);
+  });
+  const bundle = process.env.XUANNIAN_TEST_BUNDLE || path.resolve(__dirname, '..');
+  await window.loadFile(path.join(bundle, 'index.html'));
   await window.webContents.executeJavaScript(`localStorage.setItem('xuannian.onboarding.first-run.v1','seen')`);
   const prepared = await window.webContents.executeJavaScript(`
-    (()=>{
+    (async()=>{
       const now=Date.now();
       const downloads=Array.from({length:12000},(_,index)=>({
         path:'C:/Downloads/endurance-'+index+(index%4===0?'.mp3':'.mp4'),
@@ -74,7 +78,7 @@ async function run() {
       state.media.items=payload.items;
       state.media.collections=payload.collections;
       state.media.renderVersion+=1;
-      switchView('media',{skipCoach:true});
+      await switchView('media',{skipCoach:true});
       setMediaKind('video');
       setMediaTab('downloads');
       renderMediaLists({force:true});

@@ -28,6 +28,22 @@ async function run() {
     assert.equal(fs.readFileSync(path.join(first.target, 'stable', 'xuannian-records.json'), 'utf8'), journal);
     assert.equal(fs.readFileSync(path.join(first.target, 'custom', 'xuannian-assets', 'notes', '嵌套', 'sample.bin'), 'utf8'), 'attachment');
     assert.equal((await prepare()).created, false);
+    // A failed checkpoint must not keep consuming space on each restart.
+    const other = write(path.join(vault, 'profile-9.3.5.partial-other', 'keep.txt'), 'not owned');
+    const copy = fs.promises.copyFile;
+    fs.promises.copyFile = async (from, ...args) => {
+      if (path.basename(from) === 'sample.bin') throw Object.assign(Error('disk full'), { code:'ENOSPC' });
+      return copy(from, ...args);
+    };
+    try { await assert.rejects(prepare('9.3.5'), { code:'ENOSPC' }); }
+    finally { fs.promises.copyFile = copy; }
+    assert.equal(fs.readFileSync(other, 'utf8'),'not owned');
+    assert.deepEqual(fs.readdirSync(vault).filter(name=>name.startsWith('profile-9.3.5')), ['profile-9.3.5.partial-other']);
+    assert.equal(fs.readFileSync(file, 'utf8'),main);
+    assert((await prepare('9.3.5')).created, 'retry succeeds without changing the original');
+    const nestedVault = path.join(custom, 'xuannian-assets', 'notes', 'bad-checkpoints');
+    await assert.rejects(prepareUpgradeCheckpoint({ profile, vault:nestedVault, version:'9.3.6', includeAssets:true }),/附件目录/);
+    assert(!fs.existsSync(nestedVault));
     fs.copyFileSync(file, file + '.bak');
     fs.writeFileSync(file, '{}');
     await prepare();

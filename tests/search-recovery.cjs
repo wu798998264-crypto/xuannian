@@ -100,6 +100,53 @@ async function main() {
   fast.cancel();
   assert.equal(stopped,1);assert(fast.helperPending.has(101));assert(!fast.helperPending.has(102));
   fast.helperPending.clear();
+  const busy=fakeService();
+  busy.ensureWindowsEngineFiles=()=>({helper:'native'});
+  busy.startManagedClient=()=>assert.fail('never restart an unresponsive client');
+  let healthy=false,blocked=false,catalogCount=0,primaryCount=0,recover;
+  busy.queryWindowsHelper=async(_engine,instance,word,options)=>{
+    if(word===undefined)return {connected:!!instance,loaded:!!instance&&healthy,timedOut:!!instance&&!healthy,
+      size:true,modified:true,catalog:true};
+    if(!options.catalog){
+      primaryCount++;
+      if(blocked)throw Object.assign(Error('timeout'),{code:'INDEX_QUERY_TIMEOUT'});
+      return {results:[{name:'full.txt',kind:'file'}],total:1};
+    }
+    catalogCount++;
+    if(word==='delayed')await new Promise(resolve=>{recover=resolve;});
+    if(word==='offline')throw Error('unavailable');
+    return {results:[
+      {name:'C2.mp4',kind:'file',size:2},{name:'C12.mp4',kind:'file',size:10},
+      {name:'C1.mp3',kind:'file',size:1},{name:'C3',kind:'folder'},
+    ],elapsedMs:24};
+  };
+  assert((await busy.getStatus()).partial);
+  const partial=await busy.search('C',{type:'video',sort:'size',direction:'desc',limit:1});
+  assert(partial.ready&&partial.partial&&partial.truncated);
+  assert.deepEqual(partial.results.map(row=>row.name),['C12.mp4']);
+  assert.equal(partial.results[0].fileType,'video');
+  assert.equal(primaryCount,0);
+  const slowCatalog=busy.search('delayed');
+  await wait(5);
+  const newer=await busy.search('C',{type:'folder'});
+  assert.equal(newer.results[0].name,'C3');
+  recover();
+  assert.equal((await slowCatalog).status,'canceled');
+  const unavailable=await busy.search('offline');
+  assert(unavailable.partial&&!unavailable.ready&&unavailable.status==='error');
+  healthy=true;
+  assert(!(await busy.getStatus({force:true})).partial);
+  assert.equal((await busy.search('C')).results[0].name,'full.txt');
+  assert.equal(primaryCount,1);
+  blocked=true;
+  assert((await busy.search('C')).partial);
+  assert.equal(primaryCount,2,'no timeout replays');
+  assert.equal(catalogCount,5);
+  const dispatched = new Promise((resolve,reject)=>busy.helperPending.set(121,{resolve,reject}));
+  busy.handleHelperLine('E\t121\t'+Buffer.from('INDEX_DISPATCH_TIMEOUT').toString('base64'));
+  await assert.rejects(dispatched,{code:'INDEX_QUERY_TIMEOUT'});
+  assert(!busy.helperPending.has(121));
+  console.log('WINDOWS_CATALOG_OK hung index, filters, stale reply, both offline and primary recovery');
   console.log('SEARCH_RECOVERY_OK restart, shared native probes, cancellation, slow index, no timeout replay, failed spawn and helper replacement');
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

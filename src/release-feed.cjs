@@ -1,18 +1,12 @@
 'use strict';
-const yaml = require('js-yaml');
 const { matches } = require('./release-download.cjs');
 const repo = 'wu798998264-crypto/xuannian';
 const releaseBase = 'https://github.com/' + repo + '/releases';
 const latest = releaseBase + '/latest/download/';
-const versionPattern = /^\d+\.\d+\.\d+$/;
+const { stableVersion } = require('./release-version');
 const validSize = n => Number.isSafeInteger(n) && n > 0 && n <= 2 * 1024 ** 3;
 const allowedHosts = new Set(['github.com', 'api.github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
 
-function stableVersion(raw) {
-  const version = String(raw || '').replace(/^v/, '');
-  if (!versionPattern.test(version)) throw Error('未取得有效的正式版本号');
-  return version;
-}
 function makePackage(version, suffix, item, fromApi = false) {
   const name = 'XuanNian-' + stableVersion(version) + '-' + suffix;
   const url = releaseBase + '/download/v' + version + '/' + name;
@@ -62,7 +56,9 @@ async function readMetadata(fetchImpl, url, fromApi) {
       chunks.push(bytes);
     }
     const text=Buffer.concat(chunks).toString('utf8');
-    return fromApi ? JSON.parse(text) : yaml.load(text, {schema:yaml.JSON_SCHEMA});
+    if (fromApi) return JSON.parse(text);
+    const yaml = require('js-yaml');
+    return yaml.load(text, {schema:yaml.JSON_SCHEMA});
   }
   throw Error('更新清单跳转次数过多');
 }

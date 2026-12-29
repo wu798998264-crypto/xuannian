@@ -10,6 +10,11 @@ primed.prime([a,b]);
 const mainUpdate = primed.read([c,a,b]);
 assert.deepEqual(mainUpdate.changed,[c]);
 assert.deepEqual(merge([a,b],0,mainUpdate),[c,a,b]);
+const stable = [c,a,b];
+const metadataOnly = primed.read(stable);
+assert.equal(merge(stable,1,metadataOnly),stable);
+assert.equal(merge(stable,1,{...metadataOnly,order:['c','a','a']}),null);
+assert.equal(merge([c,a,a],1,{...metadataOnly,order:['c','a','a']}),null);
 let version = 0;
 let records = [];
 function receive(packet, expected) {

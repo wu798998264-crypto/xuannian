@@ -441,117 +441,95 @@ internal static class XuanNianClipboardHelper
         }
     }
 
-    private static void WatchClipboard()
+    [DllImport("user32.dll")]
+    private static extern bool AddClipboardFormatListener(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern bool RemoveClipboardFormatListener(IntPtr window);
+
+    // A message-only window receives clipboard changes without opening a
+    // visible window. Poll slowly as a backstop and retry busy owners later.
+    private sealed class ClipboardListener : NativeWindow, IDisposable
     {
-        uint lastSequence = GetClipboardSequenceNumber();
-        Console.WriteLine("READY\t" + lastSequence);
-        Console.Out.Flush();
-        while (true)
+        private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+        private uint lastSequence = GetClipboardSequenceNumber();
+        private readonly bool registered;
+        private bool reading;
+        private int retries;
+
+        public ClipboardListener()
         {
-            Thread.Sleep(110);
-            uint sequence = GetClipboardSequenceNumber();
-            if (sequence == 0 || sequence == lastSequence)
-            {
-                continue;
-            }
-
-            lastSequence = sequence;
-            Thread.Sleep(80);
-            string snapshot = ReadSnapshot(sequence);
-            if (String.IsNullOrEmpty(snapshot))
-            {
-                continue;
-            }
-
-            Console.WriteLine(snapshot);
+            CreateHandle(new CreateParams { Parent = new IntPtr(-3) });
+            registered = AddClipboardFormatListener(Handle);
+            timer.Tick += delegate { Capture(); };
+            timer.Interval = registered ? 4000 : 110;
+            timer.Start();
+            Console.WriteLine("READY\t" + lastSequence);
             Console.Out.Flush();
+            Capture();
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == 0x031D) Capture(); // WM_CLIPBOARDUPDATE
+            base.WndProc(ref message);
+        }
+
+        private void Capture()
+        {
+            if (reading) return;
+            uint sequence = GetClipboardSequenceNumber();
+            if (sequence == 0 || sequence == lastSequence) return;
+            reading = true;
+            try
+            {
+                string snapshot = null;
+                try { snapshot = ReadSnapshot(sequence); }
+                catch (ExternalException) { } // another owner still holds the clipboard
+                if (sequence != GetClipboardSequenceNumber() || String.IsNullOrEmpty(snapshot))
+                {
+                    timer.Interval = ++retries <= 8 ? 25 : 250;
+                    return;
+                }
+                lastSequence = sequence;
+                retries = 0;
+                timer.Interval = registered ? 4000 : 110;
+                Console.WriteLine(snapshot);
+                Console.Out.Flush();
+            }
+            finally { reading = false; }
+        }
+
+        public void Dispose()
+        {
+            timer.Dispose();
+            if (registered) RemoveClipboardFormatListener(Handle);
+            DestroyHandle();
         }
     }
 
-    private static string ReadSnapshot(uint expectedSequence)
+    private static void WatchClipboard()
     {
-        string bestSnapshot = null;
-        for (int attempt = 0; attempt < 8; attempt++)
+        using (var listener = new ClipboardListener()) Application.Run();
+    }
+
+    private static string ReadSnapshot(uint sequence)
+    {
+        int effect;
+        var files = ReadFilePaths(out effect);
+        string kind = files.Count > 0 ? "files" : Clipboard.ContainsImage() ? "image"
+            : Clipboard.ContainsData(DataFormats.Html) ? "html" : Clipboard.ContainsText() ? "text" : "other";
+        var parts = new List<string> { sequence.ToString(), kind, effect.ToString() };
+        foreach (string file in files) parts.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(file)));
+        // Preserve the actual text in the same sequence. If the main thread
+        // is busy, a later clipboard read might already refer to the next copy.
+        if (kind != "other" && kind != "html")
         {
-            try
-            {
-                uint sequence = GetClipboardSequenceNumber();
-                if (sequence != expectedSequence)
-                {
-                    expectedSequence = sequence;
-                    bestSnapshot = null;
-                }
-
-                int dropEffect;
-                List<string> paths = ReadFilePaths(out dropEffect);
-                if (GetClipboardSequenceNumber() != expectedSequence)
-                {
-                    Thread.Sleep(35);
-                    continue;
-                }
-
-                if (paths.Count > 0)
-                {
-                    var parts = new List<string>
-                    {
-                        expectedSequence.ToString(),
-                        "files",
-                        dropEffect.ToString()
-                    };
-                    foreach (string item in paths)
-                    {
-                        parts.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(item)));
-                    }
-                    string text = ReadClipboardText();
-                    if (!String.IsNullOrWhiteSpace(text))
-                    {
-                        parts.Add("__TEXT64__=" + Convert.ToBase64String(Encoding.UTF8.GetBytes(text)));
-                    }
-                    return String.Join("\t", parts.ToArray());
-                }
-
-                if (Clipboard.ContainsImage())
-                {
-                    string text = ReadClipboardText();
-                    if (!String.IsNullOrWhiteSpace(text))
-                    {
-                        return expectedSequence + "\timage\t0\t__TEXT64__=" + Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
-                    }
-                    return expectedSequence + "\timage\t0";
-                }
-
-                if (Clipboard.ContainsData(DataFormats.Html))
-                {
-                    bestSnapshot = expectedSequence + "\ttext\t0";
-                    if (attempt < 5)
-                    {
-                        Thread.Sleep(65);
-                        continue;
-                    }
-                    return bestSnapshot;
-                }
-
-                if (Clipboard.ContainsText())
-                {
-                    bestSnapshot = expectedSequence + "\ttext\t0";
-                    if (attempt < 2)
-                    {
-                        Thread.Sleep(45);
-                        continue;
-                    }
-                    return bestSnapshot;
-                }
-
-                bestSnapshot = expectedSequence + "\tother\t0";
-            }
-            catch
-            {
-                Thread.Sleep(45);
-            }
-            Thread.Sleep(attempt < 3 ? 45 : 70);
+            string text = ReadClipboardText();
+            if (!String.IsNullOrWhiteSpace(text))
+                parts.Add("__TEXT64__=" + Convert.ToBase64String(Encoding.UTF8.GetBytes(text)));
         }
-
-        return bestSnapshot;
+        return String.Join("\t", parts.ToArray());
     }
 
     private static string ReadClipboardText()

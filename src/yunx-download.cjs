@@ -1,50 +1,11 @@
 'use strict';
-const { createReadStream, constants } = require('node:fs');
+const { createReadStream } = require('node:fs');
 const fs = require('node:fs/promises');
-const { basename, dirname, join, toNamespacedPath } = require('node:path');
-const { execFile } = require('node:child_process');
-const { promisify } = require('node:util');
+const { basename, join } = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
 
 const bytes = n => Number.isSafeInteger(n) && n > 0 ? n : 0;
-const runFile = promisify(execFile);
-const moveExecutable = join(basename(dirname(__dirname)) === 'app.asar'
-  ? dirname(dirname(__dirname)) : __dirname, 'native', 'XuanNianMediaMove.exe');
-
-async function publishExclusive(tmp, path, signal) {
-  if (process.platform === 'win32') {
-    // Everything 1.4 misses both creating and removing a hard link. Publish
-    // by rename on Windows, but never use fs.rename (it replaces a collision).
-    const name = basename(path);
-    if (/[<>:"/\\|?*\x00-\x1f]|[. ]$/.test(name)) throw Error('文件名包含 Windows 不允许的字符');
-    // A cheap pre-check skips a run of numbered duplicates. MoveFileW also
-    // checks the name atomically if another writer wins after this lookup.
-    const exists = await fs.lstat(path).catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-    });
-    if (exists) throw Object.assign(Error('同名文件已存在'), {code:'EEXIST'});
-    signal.throwIfAborted();
-    try {
-      await runFile(moveExecutable, [toNamespacedPath(tmp), name], { windowsHide: true });
-    } catch (error) {
-      if (error.code === 80 || error.code === 183) {
-        throw Object.assign(Error('同名文件已存在'), {code:'EEXIST'});
-      }
-      // Source checkouts and some network filesystems lack the native move.
-      if (!['ENOENT', 1, 17, 50, 120].includes(error.code)) {
-        throw Error('无法保存文件，请检查下载目录权限或文件是否被占用。');
-      }
-      signal.throwIfAborted();
-      await fs.copyFile(tmp, path, constants.COPYFILE_EXCL);
-    }
-    return;
-  }
-  try { await fs.link(tmp, path); }
-  catch (error) {
-    if (!['EPERM','EOPNOTSUPP','ENOTSUP','ENOSYS','EXDEV','EINVAL','EACCES'].includes(error.code)) throw error;
-    await fs.copyFile(tmp, path, constants.COPYFILE_EXCL);
-  }
-}
+const { publishExclusive } = require('./media-publish');
 
 // Keep a single identity from the user's click through validation and publication.
 // A processing stage has no measurable total. Only a published file is complete.

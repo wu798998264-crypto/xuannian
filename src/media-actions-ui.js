@@ -77,6 +77,7 @@ function stopLibraryAudio() {
   audio.load();
   releaseMediaPreview();
   $('#mediaNowPlaying').hidden = true;
+  positionToast();
   syncMediaPlaybackButtons();
   syncMediaBrowserBounds();
 }
@@ -160,6 +161,7 @@ async function runLibraryFileAction(action, item) {
     const name = $('#mediaTrackName');
     name.title = name.textContent = item.name || '本地音频';
     $('#mediaNowPlaying').hidden = false;
+    positionToast();
     syncMediaBrowserBounds();
     await audio.play();
     if (request === mediaPlayback.request) syncMediaPlaybackButtons();
@@ -270,7 +272,7 @@ function bindMediaFileActions() {
   $('#mediaTaskBatchStart').addEventListener('click', () => setTaskSelection(true));
   $('#mediaTaskBatchCancel').addEventListener('click', () => setTaskSelection(false));
   $('#mediaTaskSelectAll').addEventListener('click', () => {
-    const complete = state.media.downloadTasks.filter(task => task.status === 'completed');
+    const complete = downloadGroups().completed;
     taskSelection.ids = taskSelection.ids.size === complete.length ? new Set() : new Set(complete.map(task => task.id));
     updateTaskSelection(complete);
   });
@@ -298,7 +300,7 @@ function toggleSelectedTask(id) {
   updateTaskSelection();
 }
 
-function updateTaskSelection(completed = state.media.downloadTasks.filter(task => task.status === 'completed')) {
+function updateTaskSelection(completed = downloadGroups().completed) {
   const batch = taskSelection;
   if (!completed.length && !batch.busy) batch.active = false;
   $('#mediaTaskBatchStart').hidden = batch.active || !completed.length;
@@ -307,15 +309,11 @@ function updateTaskSelection(completed = state.media.downloadTasks.filter(task =
   $('#mediaTaskBatchCancel').disabled = batch.busy;
   $('#mediaTaskBatchBar').hidden = !batch.active;
   if (!batch.active) return;
-  let available = 0, selected = 0;
-  for (const task of completed) {
-    if (!batch.ids.has(task.id)) continue;
-    selected++;
-    if (task.path && task.available !== false) available++;
-  }
-  if (selected !== batch.ids.size) {
-    const ids = new Set(completed.map(task => task.id));
-    for (const id of batch.ids) if (!ids.has(id)) batch.ids.delete(id);
+  let available = 0;
+  for (const id of batch.ids) {
+    const task = mediaDownloadTaskById(id);
+    if (task?.status !== 'completed') batch.ids.delete(id);
+    else if (task.path && task.available !== false) available++;
   }
   $('#mediaTaskSelectionCount').textContent = '已选 ' + batch.ids.size + ' 项';
   $('#mediaTaskSelectAll').textContent = batch.ids.size === completed.length ? '取消全选' : '全选';
@@ -340,9 +338,10 @@ function syncTaskCheckboxes(root) {
 async function removeSelectedTasks(recordOnly, single) {
   const batch = taskSelection;
   if (batch.busy) return;
-  const chosen = single ? [single] : state.media.downloadTasks.filter(task => task.status === 'completed' && batch.ids.has(task.id));
+  const chosen = single ? [single] : downloadGroups().completed.filter(task => batch.ids.has(task.id));
   const targets = chosen.filter(task => recordOnly || (task.path && task.available !== false));
   if (!targets.length) return;
+  const snapshot = downloadSnapshot(targets);
   const title = recordOnly ? '仅移除下载记录' : single ? '删除已下载文件' : '批量删除已下载文件';
   const what = single ? '「' + single.name + '」' : targets.length + (recordOnly ? ' 条记录' : ' 个文件');
   const message = recordOnly ? '确定移除' + what + '吗？本地文件会保留，仍可在媒体库中查看。'
@@ -353,10 +352,10 @@ async function removeSelectedTasks(recordOnly, single) {
   updateTaskSelection();
   try {
     if (!recordOnly) releaseLibraryAudio(targets.map(task => task.path));
-    const result = single ? await api.deleteMediaDownloadHistoryItem(single.id, recordOnly)
-      : await api.deleteMediaDownloadHistoryBatch(targets.map(task => task.id), recordOnly);
+    const result = single ? await api.deleteMediaDownloadHistoryItem(single.id, recordOnly, snapshot)
+      : await api.deleteMediaDownloadHistoryBatch(targets.map(task => task.id), recordOnly, snapshot);
     const removed = new Set(result?.removedIds || []);
-    state.media.downloadTasks = state.media.downloadTasks.filter(task => !removed.has(task.id));
+    removeConfirmedRows(snapshot,removed);
     for (const id of removed) batch.ids.delete(id);
     if (!removed.size) toast(result?.reason || '没有移除任何文件或记录');
     else {

@@ -7,6 +7,9 @@ const { performance } = require('node:perf_hooks');
 if (!process.versions.electron) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'xuannian-speed-'));
   const env = { ...process.env };
+  if (process.argv.includes('--gestures')) env.XUANNIAN_TEST_GEOMETRY='1';
+  if (process.argv.includes('--recover')) env.XUANNIAN_TEST_RECOVER='1';
+  if (process.argv.includes('--navigation')) env.XUANNIAN_TEST_NAVIGATION='1';
   delete env.ELECTRON_RUN_AS_NODE;
   try {
     const job = require('node:child_process').spawnSync(require('electron'), [__filename,profile], {env,stdio:'inherit',windowsHide:true,timeout:120000});
@@ -45,12 +48,20 @@ child.spawn = (binary,args,...rest) => {
   return stub;
 };
 const originalHandle = ipcMain.handle.bind(ipcMain);
+const navigation = process.env.XUANNIAN_TEST_NAVIGATION === '1';
+let releaseVault;
+const vaultGate = navigation && new Promise(resolve => { releaseVault = resolve; });
+if (navigation) {
+  const service = require(path.join(bundle, 'src/file-search')).FileSearchService.prototype;
+  service.getStatus = async () => ({ ready:true, status:'ready' });
+}
 ipcMain.handle = (channel,fn) => {
   handlers.set(channel,fn);
   originalHandle(channel,(event,...args)=>{
     const page = event.sender.getURL().split('?')[0].split('/').pop();
     const key = page+':'+channel;
     counters[key] = (counters[key]||0)+1;
+    if (navigation && key === 'index.html:data:load') return vaultGate.then(() => fn(event,...args));
     return fn(event,...args);
   });
 };
@@ -91,6 +102,92 @@ async function verify(){
   const show=shortcut('X'),showDraft=shortcut('S');
   assert(show&&showDraft,[...shortcuts.keys()].join(','));
   const hide=()=>handlers.get('quick:hide')();
+  if (navigation) {
+    await until(() => counters['index.html:data:load'], 'pending initial profile');
+    const sent = [], page = main.webContents;
+    const send = page.send.bind(page);
+    page.send = (name,...args) => {
+      if (['main:navigate','main:editNote','search:focus'].includes(name)) sent.push([name,...args]);
+      return send(name,...args);
+    };
+    const search = shortcut('A');
+    assert(search);
+    handlers.get('main:openNoteEditor')({}, 'n2');
+    search();
+    search();
+    ipcMain.emit('main:dataReady',{sender:quick.webContents});
+    assert.deepEqual(sent, [], 'navigation must wait until the main page has subscribed');
+    releaseVault();
+    await until(() => page.executeJavaScript("state.view==='search'&&state.fileSearch.engineStatus==='ready'"), 'startup shortcut');
+    assert.deepEqual(sent, [['main:navigate','search'],['search:focus']]);
+    ipcMain.emit('main:dataReady',{sender:page});
+    assert.equal(sent.length, 2);
+    handlers.get('main:openNoteEditor')({}, 'n3');
+    assert.deepEqual(sent.slice(2), [['main:navigate','notes'],['main:editNote','n3']]);
+    assert.deepEqual(errors, []);
+    console.log('STARTUP_NAVIGATION_OK queued, coalesced, wrong window ignored, immediate after startup');
+    return;
+  }
+  if(process.env.XUANNIAN_TEST_GEOMETRY==='1'){
+    await require('./window-owners.cjs')({ main, quick, show, hide, showDraft, find, until, pause });
+    assert.deepEqual(errors, []);
+    return;
+  }
+  if(process.env.XUANNIAN_TEST_RECOVER==='1'){
+    assert(app.getPath('userData').startsWith(profile+path.sep));
+    const checkRecovery=async(win,expression)=>{
+      const contents=win.webContents;
+      await until(()=>contents.executeJavaScript(expression),'initial rows before recovery');
+      const loaded=new Promise(resolve=>contents.once('did-finish-load',resolve));
+      const gone=new Promise(resolve=>contents.once('render-process-gone',(_,details)=>resolve(details.reason)));
+      contents.forcefullyCrashRenderer();
+      const reason=await gone;
+      assert.notEqual(reason,'clean-exit');
+      await loaded;
+      await until(()=>contents.executeJavaScript(expression),'restored rows');
+      assert.equal(contents.isCrashed(),false);
+      const index=errors.indexOf(reason);
+      if(index>=0)errors.splice(index,1);
+    };
+    const accessible='state.records?.length===500&&state.notes?.length===1000&&state.records[0].content.includes("尾部标记0")';
+    await checkRecovery(quick,accessible);
+    show();
+    await until(ready,'visible panel after recovery');
+    hide();
+    await checkRecovery(main,accessible);
+    const result=await handlers.get('sticky:open')({sender:main.webContents},'n512');
+    assert(result.ok);
+    const saved=await until(()=>BaseWindow.getAllWindows().find(win=>win.webContents?.getURL().includes('sticky.html?id=n512')),'saved sticky');
+    await checkRecovery(saved,'state.note?.id==="n512"&&state.note?.content==="示例收藏512"');
+    const draft=await until(()=>find('sticky',true),'prepared draft');
+    showDraft();
+    await until(()=>draft.webContents.executeJavaScript('!!document.querySelector("#textInput")'),'draft ready');
+    await draft.webContents.executeJavaScript(`(()=>{
+      const input=document.querySelector('#textInput');
+      input.value='未保存的草稿';
+      input.setSelectionRange(2,4);
+      input.dispatchEvent(new Event('input'));
+      document.querySelector('#closeNewBtn').click();
+      if(!document.querySelector('#discardConfirm.show'))throw Error('discarded without confirmation');
+      document.querySelector('#keepEditingBtn').click();
+      return true;
+    })()`);
+    await checkRecovery(draft,'state.text==="未保存的草稿"&&document.querySelector("#textInput")?.selectionEnd===4');
+    assert.equal(await saved.webContents.executeJavaScript('state.note.content'),'示例收藏512');
+    assert.equal(await draft.webContents.executeJavaScript('isEditDirty()'),true);
+    await draft.webContents.executeJavaScript(`(async()=>{
+      await receiveEditorAttachments(async()=>[{kind:'file',path:'C:/fixtures/draft.dat',name:'draft.dat'}]);
+      return true;
+    })()`);
+    const reloaded=new Promise(resolve=>draft.webContents.once('did-finish-load',resolve));
+    draft.webContents.reload();await reloaded;
+    await until(()=>draft.webContents.executeJavaScript('state.text==="未保存的草稿"&&state.attachments[0]?.name==="draft.dat"'),'attachments restored');
+    assert.equal(await main.webContents.executeJavaScript('state.records.some(row=>row.content.includes("未保存的草稿"))'),false);
+    assert.equal(await main.webContents.executeJavaScript('state.notes.some(row=>row.content.includes("未保存的草稿"))'),false);
+    assert.deepEqual(errors,[]);
+    console.log('RECOVERY_RENDERER_OK main, quick, saved sticky, unsaved text, selection, attachments and window isolation');
+    return;
+  }
   if(['1','rapid'].includes(process.env.XUANNIAN_PERF_CADENCE)){
     const paced=process.env.XUANNIAN_PERF_CADENCE==='1';
     if(paced){
@@ -159,6 +256,12 @@ async function verify(){
   assert.equal(dirtyReads,0,'changed clipboard rows must not reload all data');
   assert(initialRows>0&&initialRows<=12&&maxPreview>0&&maxPreview<=385,'keep only the first batch and bounded text on screen');
   assert(await read('(()=>{state.quickSearch="尾部标记420";renderRecords();const ok=!!document.querySelector("[data-record=r420]");state.quickSearch="";renderRecords();return ok})()'),'search must scan complete records, including beyond first screen');
+  assert(await read(`(() => {
+    state.quickSearch='找不到的记录-9a38c1';renderRecords();
+    const empty=document.querySelector('#recordList .empty')?.textContent.includes('没有匹配');
+    state.quickSearch='';renderRecords();
+    return empty && !!document.querySelector('#recordList [data-record]');
+  })()`),'an empty result must show feedback and allow clearing the query');
   await read('window.pinRedraws=0;new MutationObserver(()=>window.pinRedraws++).observe(document.querySelector("#recordList"),{childList:true});true');
   for(let i=0;i<8;i++){
     const win=await until(()=>find('sticky',true),'draft prewarm');

@@ -11,7 +11,7 @@ function buildMacShortcutCheck() {
   const headers = path.resolve(path.dirname(process.execPath),'..','include','node');
   fs.mkdirSync(path.dirname(output),{recursive:true});
   execFileSync('/usr/bin/xcrun',['clang','-fobjc-arc','-O2','-arch',arch,'-mmacosx-version-min=12.0',
-    '-bundle','-undefined','dynamic_lookup','-framework','Foundation','-framework','Carbon',
+    '-bundle','-undefined','dynamic_lookup','-framework','AppKit','-framework','Carbon','-framework','ApplicationServices',
     '-I',headers,path.join(root,'src/native/mac-shortcut-check.m'),'-o',output],{stdio:'inherit'});
   execFileSync('/usr/bin/lipo',[output,'-verify_arch',arch],{stdio:'inherit'});
   execFileSync('/usr/bin/codesign',['--force','--sign','-',output],{stdio:'inherit'});

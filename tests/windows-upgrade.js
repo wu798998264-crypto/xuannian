@@ -4,7 +4,8 @@ const path = require('node:path');
 const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 if (process.platform !== 'win32') process.exit(0);
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'xuannian-upgrade-'));
+const tempRoot = fs.realpathSync.native(os.tmpdir());
+const temp = fs.mkdtempSync(path.join(tempRoot, 'xuannian-upgrade-'));
 const appData = path.join(temp, 'Roaming');
 const physical = path.join(temp, '真实目录');
 const custom = path.join(temp, '用户选择的路径');
@@ -28,10 +29,12 @@ try {
   { windowsHide: true, encoding: 'utf8' });
   assert.equal(built.status, 0, built.stdout + built.stderr);
   for (const dir of [appData, physical, custom, legacy, install]) fs.mkdirSync(dir, { recursive: true });
-  fs.symlinkSync(physical, stable, 'junction');
+  // Seed the physical profile first, then present it to the installer and
+  // all verification steps exclusively through a junction.
   const write = (target, contents) => {
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, contents);
+    const file = target.startsWith(stable + path.sep) ? path.join(physical, path.relative(stable, target)) : target;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, contents);
     return target;
   };
   const data = JSON.stringify({ settings: { storagePath: custom }, notes: [{ id: '保留' }], records: [{ id: 'old' }] });
@@ -47,6 +50,9 @@ try {
   write(path.join(stable, 'login-preference.json'), '{"enabled":false}');
   write(path.join(stable, 'xuannian-media-download-history.json'), '{"version":2,"items":[],"files":[]}');
   write(path.join(stable, 'Cache', 'unrelated'), 'never include me');
+  fs.symlinkSync(physical, stable, 'junction');
+  assert.equal(fs.realpathSync.native(stable), physical);
+  assert.equal(fs.readFileSync(primary, 'utf8'), data);
   run('prepare', 1);
   const first = backup(1);
   assert.equal(JSON.parse(fs.readFileSync(path.join(first, 'manifest.json'))).Files.length, 10);
@@ -82,7 +88,7 @@ try {
   assert.equal(fs.readFileSync(primary, 'utf8'), data);
   console.log('Windows upgrade tests passed: nested attachments, independent journal, custom storage, junction, deduplication, repair, conflicts, invalid data, offline or overlapping storage');
 } finally {
-  if (path.dirname(temp) === path.resolve(os.tmpdir()) && path.basename(temp).startsWith('xuannian-upgrade-')) {
+  if (path.dirname(temp) === tempRoot && path.basename(temp).startsWith('xuannian-upgrade-')) {
     if (fs.existsSync(stable) && fs.lstatSync(stable).isSymbolicLink()) fs.unlinkSync(stable);
     fs.rmSync(temp, { force: true, recursive: true, maxRetries: 3 });
   }

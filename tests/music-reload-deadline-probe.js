@@ -5,10 +5,12 @@ const path = require('node:path');
 const { app, BaseWindow, session, webContents } = require('electron');
 
 app.setName('XuanNianMusicReloadProbe');
-require('./isolate-media-probe')(fs.mkdtempSync(path.join(os.tmpdir(), 'xuannian-music-reload-')));
+const bundle = process.env.XUANNIAN_TEST_BUNDLE || path.resolve(__dirname, '..');
+app.setAppPath(bundle);
+require('./isolate-media-probe')(fs.mkdtempSync(path.join(os.tmpdir(), 'xuannian-music-reload-')),bundle);
 app.disableHardwareAcceleration();
 process.env.XUANNIAN_DEBUG_LOG = '1';
-require('../src/main');
+require(path.join(bundle,'src/main'));
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(read, label, timeout = 10000) {

@@ -1,3 +1,4 @@
+const { copyContent } = require('./copy-content');
 const path = require('path');
 const { createHash } = require('crypto');
 const { fileURLToPath, pathToFileURL } = require('url');
@@ -14,7 +15,8 @@ function clone(value) {
 function legacyStickyNotesAsFavorites(source = {}, noteProjects = [], notes = []) {
   const stickyProjects = Array.isArray(source?.stickyProjects) ? source.stickyProjects : [];
   const stickyNotes = Array.isArray(source?.stickyNotes) ? source.stickyNotes : [];
-  if (!stickyNotes.length) return { noteProjects, notes };
+  const legacy = stickyNotes.filter(isLegacySticky);
+  if (!legacy.length) return { noteProjects, notes };
 
   const projects = [...noteProjects];
   const projectMap = new Map();
@@ -35,11 +37,15 @@ function legacyStickyNotesAsFavorites(source = {}, noteProjects = [], notes = []
   }
 
   const existingIds = new Set(notes.flatMap(item => [item?.id, item?.sourceStickyId]).filter(Boolean).map(String));
-  const converted = stickyNotes
-    .filter((item) => item && item.id && !item.ordinary && !item.sourceRecordId && !item.sourceRecordDigest)
-    .filter((item) => !existingIds.has(String(item.id)))
+  const converted = legacy
+    .filter(item => {
+      const id = String(item.id);
+      if (existingIds.has(id)) return false;
+      existingIds.add(id);
+      return true;
+    })
     .map((item, index) => {
-      const content = String(item.content || '').trim();
+      const content = copyContent(item.content);
       const firstAttachment = Array.isArray(item.attachments) ? item.attachments[0] : null;
       return {
         id: item.id,
@@ -56,6 +62,10 @@ function legacyStickyNotesAsFavorites(source = {}, noteProjects = [], notes = []
       };
     });
   return { noteProjects: projects, notes: [...notes, ...converted] };
+}
+
+function isLegacySticky(item) {
+  return !!item?.id && !item.ordinary && !item.sourceRecordId && !item.sourceRecordDigest;
 }
 
 function pickFavoritesData(source = {}, options = {}) {
@@ -323,15 +333,20 @@ function mergeImportedFavorites(current, incoming) {
 }
 
 function favoriteContentCounts(value = {}) {
-  const data = normalizeImportedFavorites(value);
+  // Export and import already have isolated, normalized data. Counting it
+  // must not serialize and parse the entire library again on the main thread.
+  const data = Array.isArray(value?.notes) && Array.isArray(value.noteProjects)
+    && !value.stickyNotes && !value.records && !Object.hasOwn(value, 'format')
+    ? value : normalizeImportedFavorites(value);
   return {
     projects: data.noteProjects.length,
     notes: data.notes.length,
-    attachments: favoriteAttachments(data).length,
+    attachments: data.notes.reduce((n, row) => n + (row.attachments?.length || 0), 0),
   };
 }
 
 module.exports = {
+  isLegacySticky, legacyStickyNotesAsFavorites,
   FAVORITES_BACKUP_FORMAT,
   FAVORITES_BACKUP_VERSION,
   FAVORITE_ARRAY_KEYS,

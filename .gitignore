@@ -4,6 +4,7 @@ node_modules/
 dist/
 dist-*/
 tutorial-output/
+artifacts/media-progress-*/
 
 build/mac/
 build/electron-builder.mac.generated.json

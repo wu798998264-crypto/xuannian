@@ -27,7 +27,7 @@ const nativeHelpers = [
   {
     source: path.join(projectDir, 'src', 'native', 'XuanNianFileSearchHelper.cs'),
     output: path.join(projectDir, 'src', 'native', 'XuanNianFileSearchHelper.exe'),
-    references: ['System.Windows.Forms.dll', 'System.Web.Extensions.dll'],
+    references: ['System.Data.dll', 'System.Windows.Forms.dll', 'System.Web.Extensions.dll'],
   },
   {
     source: path.join(projectDir, 'src', 'native', 'XuanNianSearchSetup.cs'),
@@ -46,14 +46,15 @@ const frameworkRoots = [
   path.join(process.env['ProgramFiles'] || 'C:\\Program Files', 'Microsoft Visual Studio', '2022', 'BuildTools', 'MSBuild', 'Current', 'Bin', 'Roslyn', 'csc.exe'),
 ];
 
-function run(command, args, options = {}) {
+function run(command, args) {
   const result = spawnSync(command, args, {
     cwd: projectDir,
     stdio: 'inherit',
     windowsHide: true,
-    ...options,
   });
-  if (result.status !== 0) process.exit(result.status || 1);
+  // Allow the surrounding finally to restore the stock portable template.
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw Error(path.basename(command) + ' failed: ' + (result.signal || result.status));
 }
 
 const skipHelperBuild = process.env.XUANNIAN_SKIP_HELPER_BUILD === '1';
@@ -116,23 +117,25 @@ const patchedTemplate = cleanTemplate.replace('Function .onInit', mutexBlock);
 
 try {
   if (builderTargets.includes('portable')) {
+    if (patchedTemplate === cleanTemplate) throw Error('Portable template has no .onInit entry');
     fs.writeFileSync(portableTemplate, patchedTemplate, 'utf8');
   }
 
-  const builder = path.join(projectDir, 'node_modules', '.bin', 'electron-builder.cmd');
+  const builder = require.resolve('electron-builder/cli.js');
   const electronDist = path.join(projectDir, 'node_modules', 'electron', 'dist');
   const electronDistArg = fs.existsSync(electronDist) ? [`--config.electronDist=${electronDist}`] : [];
   const outputDir = process.env.XUANNIAN_BUILD_OUTPUT
     ? path.resolve(process.env.XUANNIAN_BUILD_OUTPUT)
     : '';
-  run(builder, [
+  run(process.execPath, [
+    builder,
     '--win',
     ...builderTargets,
     '--publish',
     'never',
     ...electronDistArg,
     ...(outputDir ? [`--config.directories.output=${outputDir}`] : []),
-  ], { shell: true });
+  ]);
   if (builderTargets.includes('nsis')) {
     // The standard files list is reserved for NSIS. Portable clients can
     // verify the matching EXE without depending on a second API request.

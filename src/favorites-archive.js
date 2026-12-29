@@ -1,70 +1,132 @@
-const fs = require('fs');
-const path = require('path');
-const { execFileSync } = require('child_process');
-const { hasLegacyGbkNames } = require('./favorites-zip-encoding');
+'use strict';
 
-function tarCommand() {
-  return process.platform === 'win32' ? 'tar.exe' : '/usr/bin/tar';
-}
+const fs = require('node:fs');
+const path = require('node:path');
+const { crc32 } = require('node:zlib');
+const { Readable } = require('node:stream');
+const { buffer } = require('node:stream/consumers');
+const { createHash } = require('node:crypto');
+const { pipeline } = require('node:stream/promises');
+const { promisify } = require('node:util');
+const { memberName } = require('./favorites-zip-encoding');
+const exec = promisify(require('node:child_process').execFile);
+const io = fs.promises;
 
-function runArchiveTool(command, args, options = {}) {
-  return execFileSync(command, args, {
-    windowsHide: true,
-    timeout: 120000,
-    maxBuffer: 16 * 1024 * 1024,
-    encoding: 'utf8',
-    ...options,
-  });
-}
-
-// The Windows inbox bsdtar can crash writing ZIP members outside the active code page.
-// Pass paths as environment values so PowerShell never interprets names as commands.
-function windowsZip(operation, archive, directory, legacyNames = false) {
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    "$ProgressPreference = 'SilentlyContinue'",
-    "[AppContext]::SetSwitch('Switch.System.IO.Compression.ZipFile.UseBackslash', $false)",
-    "Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem",
-    "$archive = $env:XN_FAVORITES_ZIP",
-    "$dir = $env:XN_FAVORITES_DIR",
-    legacyNames ? '$encoding = [Text.Encoding]::GetEncoding(936)' : '$encoding = [Text.Encoding]::UTF8',
-    operation === 'create'
-      ? '[IO.Compression.ZipFile]::CreateFromDirectory($dir, $archive, [IO.Compression.CompressionLevel]::Optimal, $false, [Text.Encoding]::UTF8)'
-      : [
-        '$zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Read, $encoding)',
-        'try {',
-        '  $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)',
-        '  foreach ($entry in $zip.Entries) {',
-        "    $name = $entry.FullName.Replace('\\', '/')",
-        "    $parts = @($name.Split('/') | Where-Object { $_ -ne '.' -and $_ -ne '' })",
-        "    if ($name.StartsWith('/') -or $name -match '[:\\x00-\\x1f]' -or $parts -contains '..') { throw 'Unsafe ZIP path' }",
-        "    foreach ($part in $parts) { if ($part -match '[<>\"|?*]|[. ]$|^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\\.|$)') { throw 'Unsupported ZIP filename' } }",
-        '    $type = ($entry.ExternalAttributes -shr 16) -band 0xf000',
-        "    if ($type -notin @(0, 0x4000, 0x8000) -or ($entry.ExternalAttributes -band 0x400)) { throw 'Unsupported ZIP link or special entry' }",
-        "    if ($parts.Count -and !$seen.Add(($parts -join '/').Normalize())) { throw 'Duplicate ZIP filename' }",
-        '  }',
-        '} finally { $zip.Dispose() }',
-        '[IO.Compression.ZipFile]::ExtractToDirectory($archive, $dir, $encoding)',
-      ].join('\n'),
-  ].join('\n');
+// Only open an input when the preceding member has drained. A lazy manifest
+// can then contain hashes computed over the actual bytes sent to the ZIP.
+async function createZipFromDirectory(sourceDir, zipPath, entries = new Map()) {
+  const files = sourceDir ? await io.readdir(sourceDir, { recursive: true, withFileTypes: true }) : [];
+  const zip = new (require('yazl').ZipFile)();
+  const handle = await io.open(zipPath, 'wx');
+  const writing = pipeline(zip.outputStream, handle.createWriteStream());
+  let active;
+  zip.on('error', error => zip.outputStream.destroy(error));
   try {
-    runArchiveTool('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
-      stdio: 'pipe',
-      env: { ...process.env, XN_FAVORITES_ZIP: path.resolve(archive), XN_FAVORITES_DIR: path.resolve(directory) },
-    });
+    for (const file of files) {
+      const source = path.join(file.parentPath, file.name);
+      const name = path.relative(sourceDir, source).split(path.sep).join('/');
+      if (file.isDirectory()) zip.addEmptyDirectory(name);
+      else if (file.isFile()) zip.addFile(source, name);
+      else throw Error('收藏附件中不能包含链接或特殊文件。');
+    }
+    if (!sourceDir && entries.size) zip.addEmptyDirectory('assets');
+    for (const [name, content] of entries) {
+      if (typeof content !== 'function') zip.addBuffer(content, name);
+      else zip.addReadStreamLazy(name, callback => {
+        active = Readable.from(content(), { objectMode: false });
+        active.once('error', error => zip.emit('error', error));
+        callback(null, active);
+      });
+    }
+    zip.end();
+    await writing;
   } catch (error) {
-    if (operation === 'create') throw Error('无法写入收藏 ZIP，请检查目标目录、可用空间及写入权限。', { cause: error });
-    throw Error('无法读取收藏 ZIP，请确认传输完整，且包内没有不安全的路径、链接或重名条目。', { cause: error });
+    active?.destroy();
+    zip.outputStream.destroy(error);
+    await writing.catch(() => {});
+    await io.unlink(zipPath).catch(() => {});
+    throw Error('无法写入收藏 ZIP。' + error.message, { cause: error });
   }
 }
 
-function createZipFromDirectory(sourceDir, zipPath) {
-  if (fs.existsSync(zipPath)) fs.rmSync(zipPath, { force: true });
-  if (process.platform === 'win32') {
-    windowsZip('create', zipPath, sourceDir);
-    return;
+function checkedMember(entry, names) {
+  const name = memberName(entry).replace(/\\/g, '/');
+  const parts = name.split('/').filter(part => part && part !== '.');
+  const type = (entry.externalFileAttributes >>> 16) & 0xf000;
+  const directory = name.endsWith('/') || type === 0x4000;
+  if (![0, 0x4000, 0x8000].includes(type) || (entry.externalFileAttributes & 0x400) || entry.isEncrypted()) {
+    throw Error('收藏备份包含链接、加密文件或不支持的文件类型。');
   }
-  runArchiveTool('/usr/bin/zip', ['-qry', zipPath, '.'], { cwd: sourceDir });
+  if (name.startsWith('/') || (!parts.length && !directory) || (directory && entry.uncompressedSize !== 0)
+    || parts.some(part => part === '..' || /[<>:"|?*\x00-\x1f\x7f]|[. ]$|^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) {
+    throw Error('收藏备份包含不安全的文件路径。');
+  }
+  const relative = parts.join('/');
+  const key = relative.normalize('NFC').toLowerCase();
+  if (names.has(key)) throw Error('收藏备份包含重名条目。');
+  names.set(key, directory);
+  return { entry, relative, directory };
+}
+
+async function* verifiedChunks(zip, entry, hash) {
+  let checksum = 0;
+  const stream = await zip.openReadStreamPromise(entry);
+  for await (const chunk of stream) {
+    checksum = crc32(chunk, checksum);
+    hash?.update(chunk);
+    yield chunk;
+  }
+  if (checksum !== entry.crc32) throw Error('收藏备份文件校验失败，请重新传输。');
+}
+
+async function extractZip(archive, target, cache) {
+  const zip = await require('yauzl').openPromise(archive, { autoClose:false, decodeStrings:false });
+  try {
+    const names = new Map(), entries = [];
+    let size = 0;
+    for await (const entry of zip.eachEntry()) {
+      const item = checkedMember(entry, names);
+      if (item.relative) entries.push(item);
+      size += entry.uncompressedSize;
+      if (!Number.isSafeInteger(size)) throw Error('收藏包文件大小无效。');
+    }
+    // Check the entire table before creating even the first member.
+    for (const key of names.keys()) {
+      for (let i = key.indexOf('/'); i !== -1; i = key.indexOf('/', i + 1)) {
+        if (names.get(key.slice(0,i)) === false) throw Error('收藏备份内文件与文件夹重名。');
+      }
+    }
+    const volume = await io.statfs(path.dirname(target), { bigint:true }).catch(() => null);
+    if (volume?.bsize && volume.bavail * volume.bsize < BigInt(size)) throw Error('没有足够的磁盘空间解压收藏备份。');
+    await io.mkdir(target, { recursive: true });
+    const directories = new Set([target]);
+    for (const { entry, relative, directory } of entries) {
+      const file = path.join(target, relative);
+      const parent = directory ? file : path.dirname(file);
+      if (!directories.has(parent)) {
+        await io.mkdir(parent, { recursive: true });
+        directories.add(parent);
+      }
+      if (directory) continue;
+      // The package reader can consume root JSON directly. Nested and large
+      // packages keep the same on-disk path as the legacy TAR reader.
+      if (cache && cache.metadata.has(relative) && entry.uncompressedSize <= cache.budget) {
+        cache.metadata.set(relative, await buffer(verifiedChunks(zip, entry)));
+        cache.budget -= entry.uncompressedSize;
+        continue;
+      }
+      const hash = cache && createHash('sha256');
+      const output = await io.open(file, 'wx');
+      try {
+        await pipeline(verifiedChunks(zip, entry, hash), output.createWriteStream());
+        if (hash) cache.digests.set(file, hash.digest('hex'));
+      } catch (error) {
+        await output.close().catch(() => {});
+        await io.unlink(file).catch(() => {});
+        throw error;
+      }
+    }
+  } finally { zip.close(); }
 }
 
 function archiveLines(value) {
@@ -92,35 +154,29 @@ function validateArchiveMembers(names, details) {
   }
 }
 
-function extractZipToDirectory(zipPath, targetDir) {
+async function extractZipToDirectory(zipPath, targetDir, cache) {
   const archive = path.resolve(zipPath);
   const target = path.resolve(targetDir);
-  const stat = fs.statSync(archive);
-  if (!stat.isFile() || stat.size <= 0) throw new Error('收藏备份文件为空或无法读取。');
-  if (fs.existsSync(target)) {
-    const targetStat = fs.lstatSync(target);
-    if (!targetStat.isDirectory() || targetStat.isSymbolicLink() || fs.readdirSync(target).length) {
-      throw new Error('收藏备份只能解压到新的临时目录。');
-    }
+  const existing = await io.lstat(target).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (existing && (!existing.isDirectory() || existing.isSymbolicLink() || (await io.readdir(target)).length)) {
+    throw Error('收藏备份只能解压到新的临时目录。');
   }
+  const file = await io.open(archive, 'r');
   const signature = Buffer.alloc(4);
-  const file = fs.openSync(archive, 'r');
-  try { fs.readSync(file, signature, 0, 4, 0); } finally { fs.closeSync(file); }
-  const zip = [0x04034b50, 0x06054b50].includes(signature.readUInt32LE());
-  const legacyNames = zip && hasLegacyGbkNames(archive);
-  if (zip && process.platform === 'win32') {
-    windowsZip('extract', archive, target, legacyNames);
-    return;
-  }
-  const command = tarCommand();
-  const encoding = legacyNames ? ['--options', 'zip:hdrcharset=CP936'] : [];
-  const names = archiveLines(runArchiveTool(command, [...encoding, '-tf', archive]));
-  const details = archiveLines(runArchiveTool(command, [...encoding, '-tvf', archive]));
-  validateArchiveMembers(names, details);
-  fs.mkdirSync(target, { recursive: true });
-  // macOS bsdtar reads both real ZIPs and the TAR files older Windows builds
-  // accidentally named .zip. Keep its default path and symlink protections.
-  runArchiveTool(command, [...encoding, '-xf', archive, '-C', target]);
+  try {
+    if (!(await file.stat()).isFile() || (await file.read(signature)).bytesRead !== 4) throw Error('收藏备份文件为空或无法读取。');
+  } finally { await file.close(); }
+  if ([0x04034b50, 0x06054b50].includes(signature.readUInt32LE())) return extractZip(archive, target, cache);
+
+  // Historical Windows versions sometimes named uncompressed TAR files .zip.
+  const command = process.platform === 'win32' ? 'tar.exe' : '/usr/bin/tar';
+  const tar = args => exec(command, args, { windowsHide:true, timeout:120000, maxBuffer:16 * 1024 * 1024 });
+  const list = async flag => archiveLines((await tar([flag,archive])).stdout);
+  validateArchiveMembers(await list('-tf'),await list('-tvf'));
+  await io.mkdir(target, { recursive:true });
+  await tar(['-xf',archive,'-C',target]);
 }
 
 module.exports = { createZipFromDirectory, extractZipToDirectory };

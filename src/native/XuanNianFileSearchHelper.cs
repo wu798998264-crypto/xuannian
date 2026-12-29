@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Data.OleDb;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -42,8 +43,9 @@ internal static class XuanNianFileSearchHelper
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr FindWindow(string className, string windowName);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, ref CopyDataStruct lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr SendMessageTimeout(IntPtr window, int message, IntPtr wParam,
+        ref CopyDataStruct lParam, uint flags, uint milliseconds, out IntPtr result);
 
     [DllImport("user32.dll")]
     private static extern bool PostMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
@@ -89,6 +91,7 @@ internal static class XuanNianFileSearchHelper
         private readonly Dictionary<uint, long> startedAt = new Dictionary<uint, long>();
         private volatile uint latestRequest;
         private readonly object outputLock = new object();
+        private readonly object catalogLock = new object();
 
         public SearchWindow()
         {
@@ -140,7 +143,7 @@ internal static class XuanNianFileSearchHelper
             bool? ready = connected ? IndexFlag(window, IsDbLoaded, 0) : false;
             bool size = ready == true && IndexFlag(window, IsFileInfoIndexed, FileSize) == true;
             bool modified = ready == true && IndexFlag(window, IsFileInfoIndexed, DateModified) == true;
-            var payload = new { connected = connected, loaded = ready == true, timedOut = ready == null,
+            var payload = new { connected = connected, loaded = ready == true, timedOut = ready == null, catalog = true,
                 size = size, modified = modified };
             WriteResponse("R", requestId, new JavaScriptSerializer().Serialize(payload));
         }
@@ -148,6 +151,68 @@ internal static class XuanNianFileSearchHelper
         public void WriteError(uint requestId, string message)
         {
             WriteResponse("E", requestId, message);
+        }
+
+        // Only used while the full index is unresponsive. Query the local
+        // Windows catalog by filename. Never request file contents or UNC paths.
+        public void SearchCatalog(uint requestId, string query)
+        {
+            latestRequest = requestId;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                lock (catalogLock)
+                {
+                    if (requestId != latestRequest) return;
+                    try
+                    {
+                        var clock = Stopwatch.StartNew();
+                        var rows = new List<ResultItem>();
+                        int scanned = 0;
+                        using (var db = new OleDbConnection("Provider=Search.CollatorDSO;Extended Properties='Application=Windows'"))
+                        using (var cmd = db.CreateCommand())
+                        {
+                            // Search.CollatorDSO does not bind parameters on SELECT.
+                            // The only variable in this fixed query is a quoted string.
+                            string term = query.Replace("'", "''");
+                            cmd.CommandText = "SELECT TOP 2001 System.ItemUrl, System.FileName, System.Size, " +
+                                "System.DateModified, System.FileAttributes FROM SystemIndex WHERE " +
+                                "System.ItemUrl LIKE 'file:%' AND System.FileName LIKE '%" + term + "%'";
+                            cmd.CommandTimeout = 5;
+                            db.Open();
+                            using (var reader = cmd.ExecuteReader())
+                            {
+                                while (reader.Read())
+                                {
+                                    if (requestId != latestRequest) return;
+                                    if (++scanned > 2000) break;
+                                    Uri url;
+                                    if (!Uri.TryCreate(Convert.ToString(reader[0]), UriKind.Absolute, out url) ||
+                                        !url.IsFile || url.IsUnc || !String.IsNullOrEmpty(url.Host)) continue;
+                                    string file = url.LocalPath;
+                                    if (file.Length < 3 || file[1] != ':' || file[2] != '\\') continue;
+                                    string name = Convert.ToString(reader[1]);
+                                    if (name.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                                    bool folder = !reader.IsDBNull(4) && (Convert.ToInt64(reader[4]) & 16) != 0;
+                                    rows.Add(new ResultItem {
+                                        path = file, directory = Path.GetDirectoryName(file), name = name,
+                                        kind = folder ? "folder" : "file",
+                                        size = folder || reader.IsDBNull(2) ? (long?)null : Convert.ToInt64(reader[2]),
+                                        modifiedAt = reader.IsDBNull(3) ? (long?)null :
+                                            (long)(DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc) - UnixEpoch).TotalMilliseconds,
+                                    });
+                                }
+                            }
+                        }
+                        var result = new { results = rows, truncated = scanned > 2000, elapsedMs = clock.ElapsedMilliseconds };
+                        if (requestId == latestRequest) WriteResponse("R", requestId,
+                            new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(result));
+                    }
+                    catch (Exception)
+                    {
+                        if (requestId == latestRequest) WriteError(requestId, "Windows 文件索引暂不可用");
+                    }
+                }
+            });
         }
 
         protected override void WndProc(ref Message message)
@@ -289,6 +354,7 @@ internal static class XuanNianFileSearchHelper
             {
                 string instance = Decode(fields[2]);
                 if (fields[0] == "P") { replyWindow.Probe(requestId, instance); continue; }
+                if (fields[0] == "W" && fields.Length >= 4) { replyWindow.SearchCatalog(requestId, Decode(fields[3])); continue; }
                 if (fields.Length < 8 || fields[0] != "Q") continue;
                 string query = Decode(fields[3]);
                 string type = fields[4];
@@ -358,8 +424,16 @@ internal static class XuanNianFileSearchHelper
                 lpData = queryPointer,
             };
             replyWindow.Remember(requestId, Stopwatch.GetTimestamp());
-            IntPtr sent = SendMessage(everythingWindow, WM_COPYDATA, replyWindow.Handle, ref copyData);
-            if (sent == IntPtr.Zero)
+            // Dispatch is synchronous but results arrive separately. A hung
+            // primary must not block commands for the local fallback catalog.
+            IntPtr sent;
+            if (SendMessageTimeout(everythingWindow, WM_COPYDATA, replyWindow.Handle, ref copyData,
+                0x0002, 1500, out sent) == IntPtr.Zero)
+            {
+                replyWindow.Forget(requestId);
+                replyWindow.WriteError(requestId, "INDEX_DISPATCH_TIMEOUT");
+            }
+            else if (sent == IntPtr.Zero)
             {
                 replyWindow.Forget(requestId);
                 replyWindow.WriteError(requestId, "文件索引拒绝了搜索请求");

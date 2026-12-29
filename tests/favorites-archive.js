@@ -34,6 +34,7 @@ function tarFixture(name, type = '0', link = '') {
   return Buffer.concat([header, Buffer.alloc(1024)]);
 }
 
+(async () => {
 try {
   const source = path.join(root, 'source');
   fs.mkdirSync(path.join(source, 'assets'), { recursive: true });
@@ -47,7 +48,7 @@ try {
   fs.writeFileSync(path.join(source, 'favorites-data.json'), JSON.stringify(snapshot.data));
 
   const zipPart = path.join(root, 'current.zip.part');
-  createZipFromDirectory(source, zipPart);
+  await createZipFromDirectory(source, zipPart);
   assert(fs.existsSync(zipPart), 'export must create exactly the requested temporary filename');
   assert.strictEqual(fs.readFileSync(zipPart).subarray(0, 4).toString('hex'), '504b0304', '.zip.part exports must contain a real ZIP');
 
@@ -61,7 +62,7 @@ try {
     const destination = path.join(root, `import-${index}`);
     // Match main.js, which passes a freshly created mkdtemp directory.
     fs.mkdirSync(destination);
-    extractZipToDirectory(archive, destination);
+    await extractZipToDirectory(archive, destination);
     const data = JSON.parse(fs.readFileSync(path.join(destination, 'favorites-data.json'), 'utf8'));
     const target = path.join(destination, 'assets', 'reference.txt');
     const imported = normalizeImportedFavorites(rewriteFavoriteAssetPaths({ ...snapshot, data }, new Map([['assets/reference.txt', target]])));
@@ -82,7 +83,7 @@ try {
     const archive = path.join(root, `unsafe-${index}.zip`);
     const destination = path.join(root, `rejected-${index}`);
     fs.writeFileSync(archive, tarFixture(name, type, link));
-    assert.throws(() => extractZipToDirectory(archive, destination), /不安全|链接|文件列表/, `unsafe archive must be rejected before extraction: ${name}`);
+    await assert.rejects(() => extractZipToDirectory(archive, destination), /不安全|链接|文件列表/, `unsafe archive must be rejected before extraction: ${name}`);
     assert(!fs.existsSync(destination), 'unsafe archives must not create an extraction directory');
   }
   console.log('favorites archive tests passed: real .zip.part ZIP, legacy Windows TAR, Unicode prompts, attachments and unsafe members');
@@ -93,3 +94,5 @@ try {
   }
   fs.rmSync(root, { recursive: true, force: true });
 }
+
+})().catch(error => { console.error(error); process.exitCode = 1; });

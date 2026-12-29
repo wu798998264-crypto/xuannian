@@ -20,11 +20,11 @@ function write(file, bytes) {
   return file;
 }
 
-function fixture(name, files) {
+async function fixture(name, files) {
   const dir = path.join(root, name);
   for (const [entry, bytes] of Object.entries(files)) write(path.join(dir, 'nested', 'backup', entry), bytes);
   const file = path.join(root, name + '.zip');
-  createZipFromDirectory(dir, file);
+  await createZipFromDirectory(dir, file);
   return file;
 }
 
@@ -96,7 +96,7 @@ async function main() {
       { path: 'C:\\missing.jpg', dataUrl: 'data:image/jpeg;base64,AQI=', name: 'embedded.jpg', kind: 'image' },
     ]);
     raw.records = [{ id: 'unrelated', type: 'text', content: 'private' }];
-    const archive = fixture('legacy', {
+    const archive = await fixture('legacy', {
       'xuannian-data.json': '\uFEFF' + JSON.stringify(raw),
       'xuannian-assets/notes/a.bin': 'from Windows',
       'clipboard-images/pic #50%.png': 'from Mac',
@@ -118,7 +118,7 @@ async function main() {
     const raw = { stickyProjects: [{ id: 's', name: '以前的分类' }], stickyNotes: [
       { id: 'sticky', projectId: 's', content: '以前的收藏', attachments: [{ preview: 'assets\\old.png', kind: 'image' }] },
     ] };
-    const archive = fixture('v2', {
+    const archive = await fixture('v2', {
       'manifest.json': '\uFEFF' + JSON.stringify(manifest), 'favorites-data.json': '\uFEFF' + JSON.stringify(raw), 'assets/old.png': 'legacy-sticky-bytes',
     });
     const restored = await importFavoritesArchive(archive, root, receiver);
@@ -130,26 +130,135 @@ async function main() {
 
   await check('reject missing, foreign and tampered packages before installing any files', async () => {
     const extracted = path.join(root, 'corrupt-source');
-    extractZipToDirectory(zip, extracted);
+    await extractZipToDirectory(zip, extracted);
     const data = JSON.parse(fs.readFileSync(path.join(extracted, 'favorites-data.json')));
     write(path.join(extracted, data.notes[0].attachments[1].path), 'incorrect bytes');
     const damaged = path.join(root, 'corrupt.zip');
-    createZipFromDirectory(extracted, damaged);
+    await createZipFromDirectory(extracted, damaged);
     const receiver2 = path.join(root, 'receiver2');
     await assert.rejects(importFavoritesArchive(damaged, root, receiver2), /校验/);
     assert(!fs.existsSync(receiver2));
     const manifest = JSON.stringify({ format: FAVORITES_BACKUP_FORMAT, version: 3 });
-    const noAsset = fixture('lost', {
+    const noAsset = await fixture('lost', {
       'manifest.json': manifest,
       'favorites-data.json': JSON.stringify(favorite([{ path: 'assets/a.bin' }, { path: 'assets/lost.bin' }])),
       'assets/a.bin': 'first',
     });
     await assert.rejects(importFavoritesArchive(noAsset, root, receiver2), /缺少原文件/);
     assert(!fs.existsSync(receiver2));
-    const unrelated = fixture('foreign', { 'manifest.json': '{"format":"other"}', 'favorites-data.json': '{}' });
+    const unrelated = await fixture('foreign', { 'manifest.json': '{"format":"other"}', 'favorites-data.json': '{}' });
     await assert.rejects(importFavoritesArchive(unrelated, root, receiver2), /备份/);
     assert(!fs.existsSync(receiver2));
   });
+  await check('reject mismatched counts and rewritten text even in a newly zipped package', async () => {
+    const extracted = path.join(root, 'incomplete');
+    await extractZipToDirectory(zip, extracted);
+    const dest = path.join(root, 'should-not-publish');
+    const manifest = JSON.parse(fs.readFileSync(path.join(extracted, 'manifest.json')));
+    const data = JSON.parse(fs.readFileSync(path.join(extracted, 'favorites-data.json')));
+    for (const key of ['notes', 'projects', 'attachments']) {
+      const counts = { ...manifest.counts, [key]: manifest.counts[key] + 1 };
+      write(path.join(extracted, 'manifest.json'), JSON.stringify({ ...manifest, counts }));
+      const altered = path.join(root, 'mismatched-' + key + '.zip');
+      await createZipFromDirectory(extracted, altered);
+      await assert.rejects(importFavoritesArchive(altered, root, dest), /数量/);
+      assert(!fs.existsSync(dest));
+    }
+    write(path.join(extracted, 'manifest.json'), JSON.stringify(manifest));
+    data.notes[0].content = 'unexpected change';
+    write(path.join(extracted, 'favorites-data.json'), JSON.stringify(data));
+    const altered = path.join(root, 'changed-text.zip');
+    await createZipFromDirectory(extracted, altered);
+    await assert.rejects(importFavoritesArchive(altered, root, dest), /校验/);
+    assert(!fs.existsSync(dest));
+  });
+
+  await check('simultaneous imports and links in the destination cannot replace or divert files', async () => {
+    const elsewhere = path.join(root, 'outside');
+    const other = path.join(root, 'concurrent');
+    const redirect = (from, to) => fs.symlinkSync(from, to, process.platform === 'win32' ? 'junction' : 'dir');
+    fs.mkdirSync(elsewhere);
+    const results = await Promise.all(Array.from({ length: 4 }, () => importFavoritesArchive(zip, root, other)));
+    for (const result of results) {
+      const [first, second] = result.notes[0].attachments;
+      assert.deepEqual(fs.readFileSync(first.path), Buffer.from([0, 1, 254]));
+      assert.deepEqual(fs.readFileSync(second.path), Buffer.from([0, 2, 255]));
+    }
+    const firstCopy = results[0].notes[0].attachments[0].path;
+    assert(results.every(result => result.notes[0].attachments[0].path === firstCopy));
+    const open = fs.createReadStream;
+    try {
+      fs.createReadStream = (name, ...args) => {
+        if (name === firstCopy) throw Object.assign(new Error('file in use'), { code:'EBUSY' });
+        return open(name, ...args);
+      };
+      const restored = await importFavoritesArchive(zip, root, other);
+      const separate = restored.notes[0].attachments[0].path;
+      assert.notEqual(firstCopy, separate);
+      assert.deepEqual(fs.readFileSync(firstCopy), fs.readFileSync(separate));
+    } finally {
+      fs.createReadStream = open;
+    }
+    const digest = results[0].notes[0].attachments[0].assetSha256;
+    const redirected = path.join(root, 'redirected');
+    redirect(elsewhere, redirected);
+    for (const folder of [redirected, path.join(redirected, 'imported')]) {
+      await assert.rejects(importFavoritesArchive(zip, root, folder), /链接/);
+    }
+    const receiver3 = path.join(root, 'receiver3');
+    fs.mkdirSync(receiver3);
+    redirect(elsewhere, path.join(receiver3, digest));
+    await assert.rejects(importFavoritesArchive(zip, root, receiver3), /链接/);
+    assert.deepEqual(fs.readdirSync(elsewhere), []);
+    const folder = path.join(root, 'linked-source');
+    fs.mkdirSync(folder);
+    redirect(elsewhere, path.join(folder, 'redirect'));
+    const unchanged = fs.readFileSync(zip);
+    await assert.rejects(exportFavoritesArchive(favorite([{ kind: 'folder', path: folder }]), zip, root, sender), /链接/);
+    assert.deepEqual(fs.readFileSync(zip), unchanged);
+  });
+
+  await check('failed publication, destination conflicts and changing inputs preserve the previous backup', async () => {
+    const before = fs.readFileSync(zip);
+    const source = write(path.join(sender, 'source.bin'), Buffer.alloc(128 * 1024, 26));
+    const data = favorite([{ path: source, name: 'source.bin' }]);
+    const io = fs.promises;
+    const { rename, open } = io;
+    try {
+      io.rename = async (from, to) => {
+        if (to === zip) {
+          assert.equal(fs.readFileSync(from).readUInt32LE(), 0x04034b50);
+          throw Object.assign(Error('disk failure'), { code: 'EIO' });
+        }
+        return rename(from, to);
+      };
+      await assert.rejects(exportFavoritesArchive(data, zip, root, sender), /disk failure/);
+      assert.deepEqual(fs.readFileSync(zip), before);
+      io.rename = rename;
+      await assert.rejects(exportFavoritesArchive(data, source, root, sender), /覆盖/);
+      assert.deepEqual(fs.readFileSync(source), Buffer.alloc(128 * 1024, 26));
+      io.open = async (name, ...args) => {
+        if (name === source) fs.appendFileSync(source, 'changed');
+        return open(name, ...args);
+      };
+      await assert.rejects(exportFavoritesArchive(data, zip, root, sender), /变更/);
+      assert.deepEqual(fs.readFileSync(zip), before);
+      const concurrent = path.join(root, 'new.zip');
+      io.open = async (name, ...args) => {
+        if (name === source) write(concurrent, 'another export');
+        return open(name, ...args);
+      };
+      await assert.rejects(exportFavoritesArchive(data, concurrent, root, sender), /变更/);
+      assert.equal(fs.readFileSync(concurrent, 'utf8'), 'another export');
+    } finally {
+      io.rename = rename;
+      io.open = open;
+    }
+    assert(!fs.readdirSync(root).some(name => name.startsWith('.xuannian-backup-')));
+    const restored = await importFavoritesArchive(zip, root, receiver);
+    assert.deepEqual(fs.readFileSync(restored.notes[0].attachments[0].path), Buffer.from([0, 1, 254]));
+  });
+
   if (failures.length) process.exitCode = 1;
 }
 

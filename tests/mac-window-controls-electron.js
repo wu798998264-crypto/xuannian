@@ -5,9 +5,9 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { app, BrowserWindow } = require('electron');
 
-const repository = path.resolve(__dirname, '..');
+const repository = process.env.XUANNIAN_TEST_BUNDLE || path.resolve(__dirname, '..');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'xuannian-window-controls-'));
-const screenshots = path.join(repository, 'dist-9.2.0-qa');
+const screenshots = process.env.XUANNIAN_WINDOW_SNAPSHOTS || path.resolve(__dirname, '..', 'artifacts', 'window-controls');
 app.setPath('userData', path.join(temporary, 'user-data'));
 app.disableHardwareAcceleration();
 app.on('window-all-closed', () => {});

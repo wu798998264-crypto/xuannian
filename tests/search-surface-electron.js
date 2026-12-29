@@ -9,6 +9,8 @@ const { app, BaseWindow, session, clipboard } = require('electron');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xuannian-search-probe-'));
 const bundle = process.env.XUANNIAN_TEST_BUNDLE || path.resolve(__dirname, '..');
 const live = process.argv.includes('--live');
+const catalog = process.argv.includes('--catalog');
+const localSmoke = catalog || process.argv.includes('--local-smoke');
 const output = process.env.XUANNIAN_SEARCH_SCREENSHOTS;
 app.setName('XuanNianSearchProbe');
 app.setAppPath(bundle);
@@ -34,6 +36,25 @@ if (live) {
   };
   // Never launch a new machine-wide search instance from a test profile.
   proto.startManagedClient = function() { throw Error('The installed index must be running for --live'); };
+  const testIndex=process.env.XUANNIAN_TEST_READONLY_INDEX;
+  if(testIndex){
+    assert.match(testIndex,/^XnQa[0-9a-f]{32}$/);
+    assert(!catalog&&process.argv.includes('--paired'));
+    const check=proto.windowsIndexStatus, get=proto.getWindowsStatus;
+    proto.windowsIndexStatus=function(engine){return check.call(this,engine,testIndex);};
+    proto.getWindowsStatus=async function(options){
+      const result=await get.call(this,options);
+      this.activeWindowsInstance=testIndex;
+      return result;
+    };
+  }
+  if (catalog) {
+    // Only simulate the primary outage. The native catalog and files are real.
+    proto.windowsIndexStatus = async function(_engine, instance) {
+      this.catalogSupported = true;
+      return { connected:!!instance, loaded:false, timedOut:!!instance };
+    };
+  }
 } else {
   proto.getStatus = async () => {
     await pause(210);
@@ -137,6 +158,9 @@ async function verify() {
     assert(['old','current'].includes(side));
     const signal=(key,value)=>fs.writeFileSync(path.join(pairing,key),JSON.stringify(value),{flag:'wx'});
     const waitSignal=key=>until(()=>fs.existsSync(path.join(pairing,key)),key,28000);
+    const terms=process.env.XUANNIAN_TEST_READONLY_INDEX?JSON.parse(process.env.XUANNIAN_PAIR_TERMS)
+      :['xuannian-logo-256.png','XuanNian-9.3.4-Setup.exe'];
+    assert(terms.length===2&&terms.every(term=>/^(xuannian-logo-256\.png|XuanNian-9\.3\.\d+-(Setup|Portable)\.exe)$/.test(term)));
     await until(()=>run(()=>state.fileSearch.engineStatus==='ready'),'ready for paired queries');
     signal(side+'-ready',true);
     await waitSignal(side==='current'?'old-ready':'current-ready');
@@ -144,7 +168,7 @@ async function verify() {
       const first=k%4===1||k%4===2?'current':'old';
       const turn=2*k+Number(first!==side);
       if(turn>0)await waitSignal('step-'+(turn-1));
-      const term=k%2===0?'xuannian-logo-256.png':'XuanNian-9.3.4-Setup.exe';
+      const term=terms[k%2];
       const result=await run(async value=>{
         const input=document.querySelector('#fileSearchInput'), list=document.querySelector('#fileResultList');
         const original=api.searchFiles;
@@ -161,6 +185,7 @@ async function verify() {
             const observer=new MutationObserver(()=>{
               const stateNow=state.fileSearch;
               if(stateNow.query!==value)return;
+              if(stateNow.partial){observer.disconnect();clearTimeout(timer);reject(Error('Partial results cannot be used to time the full index'));return;}
               if(stateNow.engineStatus==='error'){
                 observer.disconnect();clearTimeout(timer);reject(Error(stateNow.message));return;
               }
@@ -193,13 +218,15 @@ async function verify() {
   }
   if(live){
     const q=process.env.XUANNIAN_LIVE_QUERY || 'xuannian-logo-256.png';
-    for(const term of [q,'XuanNian-9.3.4-Setup.exe',q]){
+    for(const term of localSmoke?['desktop.ini','XuanNian','desktop.ini']:[q,'XuanNian-9.3.4-Setup.exe',q]){
       const start=Date.now();
       await enter(term);
       await waitResults(term);
       const metrics=await run(value=>{
         const s=state.fileSearch;
-        return {count:s.results.length,rendered:document.querySelectorAll('.file-row').length,
+        const summary=document.querySelector('#fileSearchSummary');
+        return {partial:!!s.partial,scopeLabel:summary.textContent.includes('Windows 索引（部分）'),
+          retry:!!summary.querySelector('#retryFullIndex'),count:s.results.length,rendered:document.querySelectorAll('.file-row').length,
           namesMatch:s.results.every(row=>row.name.toLowerCase().includes(value.toLowerCase())),
           paths:s.results.map(row=>row.path),engineMs:s.elapsedMs};
       },term);
@@ -210,6 +237,10 @@ async function verify() {
       }).length;
       delete metrics.paths;
       assert(metrics.namesMatch && metrics.rendered>0 && readable>0);
+      assert.equal(metrics.scopeLabel,metrics.partial);
+      assert.equal(metrics.retry,metrics.partial);
+      if(!localSmoke)assert(!metrics.partial,'A full search must use the primary index');
+      if(catalog)assert(metrics.partial);
       console.log('LIVE_SEARCH_OK',JSON.stringify({...metrics,readable,uiMs}));
     }
   } else {
@@ -320,6 +351,34 @@ async function verify() {
     });
     assert(Object.values(checks).every(Boolean),JSON.stringify(checks));
     console.log('SEARCH_PREVIEW_OK',checks);
+    const recovery=await run(async()=>{
+      let full=false;
+      const seen=[];
+      const input=document.querySelector('#fileSearchInput');
+      api.getFileSearchStatus=async()=>({status:'ready',ready:true,partial:!full});
+      api.searchFiles=async value=>{
+        seen.push([value,full]);
+        const name=value+(full?'-全盘':'-部分')+'.txt';
+        return {status:'ready',partial:!full,results:[{path:'D:/'+name,name,kind:'file'}]};
+      };
+      const type=async value=>{
+        input.value=value;
+        input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}));
+        await new Promise(resolve=>setTimeout(resolve,50));
+      };
+      await type('旧的备用查询');
+      await type('当前备用查询');
+      const partial=!!document.querySelector('#retryFullIndex')&&state.fileSearch.partial;
+      const key=fileSearchKey(state.fileSearch,input.value);
+      const uncached=!recentFileSearches.has(key);
+      full=true;
+      for(let i=0;i<85&&state.fileSearch.partial;i++)await new Promise(resolve=>setTimeout(resolve,100));
+      return {partial,uncached,seen,current:state.fileSearch.results[0]?.name,full:!state.fileSearch.partial,
+        labelCleared:!document.querySelector('#retryFullIndex')};
+    });
+    assert.deepEqual(recovery,{partial:true,uncached:true,full:true,labelCleared:true,
+      seen:[['旧的备用查询',false],['当前备用查询',false],['当前备用查询',true]],current:'当前备用查询-全盘.txt'});
+    console.log('CATALOG_RECOVERY_OK latest query resumed after full index recovered');
   }
   assert.deepEqual(errors,[]);
 }

@@ -1,9 +1,16 @@
 {
   "name": "xuannian",
-  "version": "9.3.12",
+  "version": "9.4.0",
   "description": "玄念本地剪切板、收藏、置顶便签与全盘查找工具",
   "main": "src/main.js",
   "scripts": {
+    "test": "node scripts/test-suite.cjs core",
+    "test:architecture": "node tests/architecture.cjs",
+    "test:desktop": "node scripts/test-suite.cjs desktop",
+    "test:bundle": "node scripts/test-suite.cjs package",
+    "test:all": "node scripts/test-suite.cjs all",
+    "test:measure": "node scripts/test-suite.cjs measure",
+    "measure:source": "node scripts/source-size.cjs",
     "test:interactions": "node tests/performance-interactions-electron.cjs",
     "prestart": "node scripts/build-mac-clipboard.cjs && node scripts/build-mac-shortcut-check.cjs",
     "start": "electron .",
@@ -118,6 +125,8 @@
   "dependencies": {
     "electron-updater": "^6.8.9",
     "js-yaml": "^4.2.0",
-    "undici": "7.30.0"
+    "undici": "7.30.0",
+    "yauzl": "3.4.0",
+    "yazl": "3.3.1"
   }
 }

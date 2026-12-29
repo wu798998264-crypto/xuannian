@@ -2,7 +2,7 @@
 // Opt-in network test. Use the real update handlers, isolated caches and a
 // simulated previous app version. Never run an installer or touch real user data.
 const assert=require('node:assert/strict');
-const fs=require('node:fs'), path=require('node:path'), vm=require('node:vm'), os=require('node:os');
+const fs=require('node:fs'), path=require('node:path'), os=require('node:os');
 const {createRequire}=require('node:module');
 const {app,net,session}=require('electron');
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'xuannian-feed-'));
@@ -27,18 +27,13 @@ Object.defineProperty(updater.app,'baseCachePath',{get:()=>cache});
 updater.quitAndInstall=()=>{throw Error('Live test must never install')};
 const validate=async()=>{
   await app.whenReady();
-  const main=fs.readFileSync(entry,'utf8');
-  const updateCode=main.slice(main.indexOf('function publicUpdateState()'),main.indexOf("process.on('uncaughtException'"));
-  const setup=main.slice(main.indexOf('let updateCheckTimer'),main.indexOf('let alwaysOnTop'));
-  const state=main.slice(main.indexOf('const UPDATE_OWNER'),main.indexOf('function configureStableUserDataPath'));
-  const sandbox={require:local,fs,path,process,net,session,Buffer,URL,AbortSignal,AbortController,Promise,console,
-    app:{isPackaged:true,getVersion:()=>current,getPath:()=>root},mainWindow:null,autoUpdater:updater,
-    isQuitting:false,setTimeout,clearTimeout,sleep:ms=>new Promise(r=>setTimeout(r,ms)),
+  const sandbox=local('./main/updates')({session:{isQuitting:false},windows:{mainWindow:null}},{
+    ipcMain:{handle(){}},app:{isPackaged:true,getVersion:()=>current,getPath:()=>root},
+    autoUpdater:updater,sleep:ms=>new Promise(r=>setTimeout(r,ms)),
     runtimeLog:message=>{
       if(message.startsWith('update state') || message.startsWith('update feed')) console.log(message.slice(0,135));
       if(message.startsWith('updater error')) console.log(message.split('\n')[0].split('?')[0].slice(0,160));
-    }};
-  vm.runInNewContext(setup+state+updateCode,sandbox);
+    }});
   if(process.argv.includes('--fallback')){
     const original=updater.checkForUpdates.bind(updater);
     updater.checkForUpdates=()=>{updater.checkForUpdates=original;throw Error('Simulated outage on first endpoint');};

@@ -1,6 +1,7 @@
 'use strict';
-const {createReadStream} = require('node:fs');
-const {lstat, open, rename, unlink} = require('node:fs/promises');
+const {constants, createReadStream} = require('node:fs');
+const {lstat, open, link, copyFile, unlink} = require('node:fs/promises');
+const {parse, join} = require('node:path');
 const {createHash} = require('node:crypto');
 const {setTimeout: delay} = require('node:timers/promises');
 const {Readable} = require('node:stream');
@@ -51,10 +52,33 @@ async function matches(file, size, algorithm, digest) {
   return hash.digest('hex') === digest;
 }
 
+// A browser or another copy of the app may finish a same-name download
+// while we are transferring. Never let a final rename replace their file.
+async function publishRelease(partial, destination, signal, allowNumbered) {
+  const { dir, name, ext } = parse(destination);
+  for (let n = 0; n < 10000; n++) {
+    const target = n ? join(dir, name + ' (' + n + ')' + ext) : destination;
+    signal?.throwIfAborted();
+    try {
+      try { await link(partial, target); }
+      catch (error) {
+        if (!['ENOSYS','EPERM','ENOTSUP','EOPNOTSUPP','EXDEV','EACCES','EINVAL'].includes(error.code)) throw error;
+        await copyFile(partial, target, constants.COPYFILE_EXCL);
+      }
+    } catch (error) {
+      if (error.code === 'EEXIST' && allowNumbered) continue;
+      throw error;
+    }
+    await unlink(partial);
+    return target;
+  }
+  throw Error('更新目录中同名文件过多');
+}
+
 // A fixed published digest identifies a partial across retries and app restarts.
 // Always ask the release URL for a fresh signed CDN redirect on each attempt.
 async function downloadReleaseFile({url, destination, size, digest, algorithm='sha256', fetchImpl=fetch,
-  signal, onProgress=()=>{}, idleMs=90000, retryMs=1000, attempts=3}) {
+  signal, allowNumbered=false, onProgress=()=>{}, idleMs=90000, retryMs=1000, attempts=3}) {
   if (!['sha256','sha512'].includes(algorithm) || !Number.isSafeInteger(size) || size < 1 || size > 2 * 1024**3 ||
       typeof digest !== 'string' || digest.length !== (algorithm==='sha256'?64:128) || /[^a-f0-9]/.test(digest)) throw Error('安装包发布大小或摘要无效');
   signal?.throwIfAborted();
@@ -67,14 +91,14 @@ async function downloadReleaseFile({url, destination, size, digest, algorithm='s
     let timeout, handle;
     const touch = () => {clearTimeout(timeout); timeout=setTimeout(()=>timer.abort(transient('更新下载无数据响应，连接超时')),idleMs);};
     try {
-      const file = await missing(partial);
+      let file = await missing(partial);
       if (file && (!file.isFile() || file.nlink!==1)) throw Error('临时安装包不是普通独立文件');
       let offset = file?.size || 0;
       if (file && offset >= size) {
         if (offset===size && await matches(partial,size,algorithm,digest)) {
-          await rename(partial,destination);onProgress(size);return destination;
+          onProgress(size);return await publishRelease(partial,destination,signal,allowNumbered);
         }
-        await unlink(partial);offset=0;
+        await unlink(partial);file=null;offset=0;
       }
       onProgress(offset);let next=url,response;
       for (let i=0;i<6;i++) {
@@ -112,7 +136,13 @@ async function downloadReleaseFile({url, destination, size, digest, algorithm='s
       if (!response.body || response.headers.has('content-length')&&Number(response.headers.get('content-length'))!==end-offset) {
         await response.body?.cancel();throw Error('安装包大小与发布清单不一致');
       }
-      handle=await open(partial,offset?'a':'w',0o600);
+      handle=await open(partial, file ? (offset ? 'a' : 'r+') : 'wx', 0o600);
+      const opened=await handle.stat();
+      if (!opened.isFile() || opened.nlink !== 1 ||
+          (file && (opened.dev !== file.dev || opened.ino !== file.ino || opened.size !== file.size))) {
+        throw Error('续传文件已更改，请重试下载');
+      }
+      if (file && !offset) await handle.truncate(0);
       onProgress(offset);touch();
       for await (const bytes of response.body) {
         active.throwIfAborted();
@@ -122,7 +152,7 @@ async function downloadReleaseFile({url, destination, size, digest, algorithm='s
       active.throwIfAborted();clearTimeout(timeout);await handle.sync();await handle.close();handle=null;
       if (offset!==size) throw transient('更新连接中断，已保存下载进度');
       if (!await matches(partial,size,algorithm,digest)) throw badContent('安装包完整性校验失败，未提供安装');
-      await rename(partial,destination);return destination;
+      return await publishRelease(partial,destination,signal,allowNumbered);
     } catch (error) {
       clearTimeout(timeout);timer.abort(error);await handle?.close();handle=null;
       if (error.invalidContents) await unlink(partial).catch(e=>{if(e.code!=='ENOENT')throw e;});

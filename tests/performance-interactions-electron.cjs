@@ -45,11 +45,17 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
 const errors=[],handlers=new Map(),shortcuts=new Map();
 const handle=ipcMain.handle.bind(ipcMain);
 const reads={};
+let holdProfile;
 ipcMain.handle=(channel,fn)=>{
   handlers.set(channel,fn);
   handle(channel,(event,...args)=>{
     const key=event.sender.getURL().split('?')[0].split('/').pop()+':'+channel;
     reads[key]=(reads[key]||0)+1;
+    if(key==='index.html:data:load'&&holdProfile){
+      const value=fn(event,...args);
+      holdProfile.started=true;
+      return holdProfile.promise.then(()=>value);
+    }
     return fn(event,...args);
   });
 };
@@ -106,7 +112,25 @@ fs.readFileSync=function(file,...args) {
   return readFileSync.call(this,file,...args);
 };
 const launchStart=performance.now();
+const startupOnly = process.env.XUANNIAN_STARTUP_METRICS === '1';
+const stages = {};
+function mark(name) {
+  stages[name] = +(performance.now() - launchStart).toFixed(1);
+}
+if (startupOnly) {
+  app.on('browser-window-created', (_, win) => {
+    const page = win.webContents;
+    const prefix = 'window' + Object.keys(stages).filter(key => key.endsWith('Created')).length;
+    mark(prefix + 'Created');
+    for (const event of ['dom-ready', 'did-finish-load']) {
+      page.once(event, () => mark(path.basename(page.getURL().split('?')[0]) + '-' + event));
+    }
+  });
+  ipcMain.once('main:dataReady', () => mark('mainSubscribed'));
+  app.whenReady().then(() => mark('runtimeReady'));
+}
 require(path.join(bundle,'src/main'));
+if (startupOnly) mark('bootstrap');
 const find=name=>BaseWindow.getAllWindows().find(w=>w.webContents?.getURL().split('?')[0].endsWith('/'+name+'.html')&&!w.webContents.isLoading());
 async function until(read,label,timeout=25000){
   const end=Date.now()+timeout;
@@ -201,6 +225,20 @@ async function verify(){
   const quick=execute(panel);
   await until(()=>quick(n=>state.records?.length===500&&state.notes?.length===n,notes.length),'panel rows');
   report.allDataReadyMs=Math.round(performance.now()-launchStart);
+  if (startupOnly) {
+    const details = () => {
+      const nav = performance.getEntriesByType('navigation')[0];
+      const scripts = performance.getEntriesByType('resource').filter(item => item.initiatorType === 'script');
+      return {
+        scripts: scripts.length, parsed: nav.domInteractive, dom: nav.domContentLoadedEventEnd, loaded: nav.loadEventEnd,
+        scriptSpan: scripts.length ? Math.max(...scripts.map(x => x.responseEnd)) - Math.min(...scripts.map(x => x.startTime)) : 0,
+      };
+    };
+    const pages = { main: await main(details), quick: await quick(details) };
+    assert.deepEqual(errors, []);
+    console.log('STARTUP_METRICS_OK', JSON.stringify({ ...report, stages, pages }));
+    return;
+  }
   if(surface)return verifyClipboardSurface(win,main);
   win.hide();
   await main(()=>{localStorage.setItem('xuannian.onboarding.first-run.v1','seen');localStorage.setItem('xuannian.quick-guide.v4','seen');closeModal();hidePageCoach();});
@@ -294,6 +332,34 @@ async function verify(){
     return timings;
   });
   metric('mainTabMs',tabSwitch);
+  await main(()=>switchView('notes',{skipCoach:true}));
+  const resumeGroups=[],beforeGroups=mainReads();
+  for(let i=0;i<6;i++){
+    const name=i===5?'工作':'分类改名 '+i;
+    win.hide();
+    await handlers.get('data:save')(sender,{noteProjects:[{id:'cp1',name}]});
+    await main(expected=>{
+      const list=document.querySelector('#noteProjectList');
+      window.categoryLayout=new Promise((resolve,reject)=>{
+        const observer=new MutationObserver(()=>{
+          const first=list.querySelector('[data-project-id]');
+          if(first?.textContent!==expected||!first.getBoundingClientRect().height)return;
+          clearTimeout(timer);observer.disconnect();resolve(state.notes.length);
+        });
+        const timer=setTimeout(()=>{observer.disconnect();reject(Error('missing category '+expected));},7000);
+        observer.observe(list,{childList:true,subtree:true,characterData:true});
+      });
+      return true;
+    },name);
+    const t=performance.now();
+    app.emit('second-instance');
+    assert.equal(await main(()=>window.categoryLayout),1500);
+    if(i)resumeGroups.push(performance.now()-t);
+  }
+  metric('categoryResumeMs',resumeGroups);
+  report.categoryReloads=mainReads()-beforeGroups;
+  if(!before)assert.equal(report.categoryReloads,0,'category edits do not require any full IPC reload');
+  await main(()=>switchView('clipboard',{skipCoach:true}));
   const warmDraft=await until(()=>BaseWindow.getAllWindows().find(w=>w.webContents?.getURL().includes('/sticky.html?')
     &&!w.webContents.isLoading()&&!w.isVisible()),'warm draft');
   const openExisting=performance.now();
@@ -533,13 +599,44 @@ async function verifyConcurrentEdits({main,win,quick,panel,capture,sender,asset}
   assert.deepEqual(disk.records.map(r=>r.id),ids());
   assert.equal(disk.notes.find(n=>n.id==='n31').content,'并行编辑甲');
   assert.equal(disk.notes.find(n=>n.id==='n32').content,'并行编辑乙');
-  // A full collection change while hidden must dominate a records-only update.
+  // Another note can change between a group notification and an old full
+  // refresh returning. A newer edit must not hide the earlier edit by id.
+  await main(async()=>{
+    await switchView('settings',{skipCoach:true});
+    document.querySelector('#settingRetention').value='123';
+  });
   win.hide();
+  await handlers.get('notes:change')(second,{collection:'notes',action:'update',id:'n33',patch:{content:'元数据刷新前'},single:true});
   await handlers.get('data:save')(second,{noteProjects:[{id:'cp1',name:'新分类名称'}]});
   text='分类更新后复制';assert(await capture());
+  holdProfile=Promise.withResolvers();
   app.emit('second-instance');
-  await until(()=>main(()=>state.noteProjects[0].name==='新分类名称'&&state.records[0]?.content==='分类更新后复制'),'full refresh after category edit');
-  assert.equal(reads['index.html:data:load'],initialLoads+1,'one full refresh for category metadata');
+  await until(()=>holdProfile.started||main(()=>state.noteProjects[0].name==='新分类名称'),'category notification');
+  await handlers.get('notes:change')(second,{collection:'notes',action:'update',id:'n34',patch:{content:'元数据刷新后'},single:true});
+  await until(()=>main(()=>state.notes.find(n=>n.id==='n34')?.content==='元数据刷新后'),'second update before old snapshot');
+  holdProfile.resolve();
+  holdProfile=null;
+  await until(()=>main(()=>state.noteProjects[0].name==='新分类名称'&&state.records[0]?.content==='分类更新后复制'),'category and clipboard');
+  assert.deepEqual(await main(()=>state.notes.filter(n=>['n33','n34'].includes(n.id)).map(n=>n.content.slice(0,12))),
+    ['元数据刷新前','元数据刷新后'],'category and both overlapping edits must be visible together');
+  assert.equal(reads['index.html:data:load']||0,initialLoads,'metadata and row edits must not reload the entire library');
+  assert.equal(await main(()=>document.querySelector('#settingRetention').value),'123','a collection edit must not reset an unsaved setting');
+  // Simulate a missed packet and make sure the next one forces recovery.
+  const send=win.webContents.send.bind(win.webContents);
+  let dropped=false;
+  win.webContents.send=(channel,...args)=>{
+    if(!dropped&&channel==='native-note-rows'){dropped=true;return;}
+    return send(channel,...args);
+  };
+  try{
+    for(const id of ['n35','n36'])await handlers.get('notes:change')(second,
+      {collection:'notes',action:'update',id,patch:{content:'漏包恢复'+id},single:true});
+  }finally{win.webContents.send=send;}
+  assert(dropped);
+  await until(()=>main(()=>['n35','n36'].every(id=>state.notes.find(n=>n.id===id)?.content==='漏包恢复'+id)),'recover a missed packet');
+  assert.equal(reads['index.html:data:load'],initialLoads+1,'exactly one full recovery for a missed message');
+  assert.equal(await main(()=>document.querySelector('#settingRetention').value),'123','recovery must preserve unsaved settings');
+  console.log('GROUP_SYNC_OK',JSON.stringify({edits:4,ordinaryReloads:0,recoveryReloads:1}));
   // A new hidden capture, deletion and restart must not resurrect an old clipboard.
   const removal=handlers.get('notes:change')(sender,{collection:'notes',action:'delete',id:'n31'});
   text='删除收藏同时复制';assert(await capture());

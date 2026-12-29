@@ -41,6 +41,9 @@ assert.deepEqual(deleted.records[0].files, ['D:/note.bin']);
 assert.deepEqual(deleted.records.slice(1), vault.records);
 assert.equal(deleted.inspirations, vault.inspirations);
 assert.equal(update(deleted, 'delete', 'n1'), deleted);
+const formatted = '    if (ready) {\r\n\tcopy();  \r\n    }\r\n';
+const afterDelete = update(update(vault, 'update', 'n1', { content: formatted }), 'delete', 'n1');
+assert.equal(afterDelete.records[0].content, formatted, 'preserve whitespace in the recovery record');
 
 const snapshot = createMediaSnapshot();
 const files = [{ path: 'D:/track.wav', size: 100, favorite: false, taskId: 't' }];

@@ -23,9 +23,37 @@
  const showProgress=()=>{progress.hidden=false;progress.removeAttribute('value');progress.removeAttribute('max');};
  const hideProgress=()=>{clearInterval(progressTimer);progressTimer=null;progress.hidden=true;progress.removeAttribute('value');progress.removeAttribute('max');};
  const checked=r=>{if(!r?.ok)throw Error(r?.reason||'解析未完成');return r;};
- const clearPreview=()=>{$('[data-yunx-duration]').hidden=true;$('[data-yunx-quality]').textContent='';preview.querySelectorAll('video,audio').forEach(p=>p.pause());preview.replaceChildren();preview.hidden=true;$('[data-yunx-empty]').hidden=false;};
- const selected=()=>current?.parsed.options.find(o=>o.id===selection.value);
- const sync=()=>{const item=selected();actions.hidden=!item;for(const b of panel.querySelectorAll('[data-yunx-options] button,[data-yunx-actions] button,[data-yunx-actions] select,[data-yunx-actions] input'))b.disabled=busy&&!sampling;const meta=$('[data-yunx-meta]');meta.hidden=!item;$('[data-yunx-title]').textContent=current?.parsed.title||item?.label||'';$('[data-yunx-title]').title=$('[data-yunx-title]').textContent;const variants=current?.parsed.options||[];const qualities=!current?.parsed.platform&&variants.length>1&&variants.every(o=>o.kind==='video'&&String(o.quality||'').trim());$('[data-yunx-choice-label]').textContent=qualities?'清晰度':'下载项目';selection.setAttribute('aria-label',qualities?'清晰度':'下载项目');selection.closest('label').hidden=selection.options.length<2;$('.yunx-status').hidden=!busy&&!preview.hidden&&message.textContent.startsWith('预览已就绪');$('[data-yunx-audio-choice]').hidden=item?.kind!=='video';};
+ function clearPreview(){
+  $('[data-yunx-duration]').hidden=true;
+  $('[data-yunx-quality]').textContent='';
+  for(const player of preview.querySelectorAll('video,audio')){
+   player.onloadedmetadata=null;
+   player.pause();
+   player.removeAttribute('src');
+   player.load();
+  }
+  preview.replaceChildren();
+  preview.hidden=true;
+  $('[data-yunx-empty]').hidden=false;
+ }
+ let variants=new Map(),qualities=false;
+ const selected=()=>variants.get(selection.value);
+ function sync(){
+  const item=selected();
+  actions.hidden=!item;
+  for(const control of panel.querySelectorAll('[data-yunx-options] button,[data-yunx-actions] button,[data-yunx-actions] select,[data-yunx-actions] input')){
+   control.disabled=busy&&!sampling;
+  }
+  $('[data-yunx-meta]').hidden=!item;
+  const title=$('[data-yunx-title]');
+  title.title=title.textContent=current?.parsed.title||item?.label||'';
+  const label=qualities&&variants.size>1?'清晰度':'下载项目';
+  $('[data-yunx-choice-label]').textContent=label;
+  selection.setAttribute('aria-label',label);
+  selection.closest('label').hidden=selection.options.length<2;
+  $('.yunx-status').hidden=!busy&&!preview.hidden&&message.textContent.startsWith('预览已就绪');
+  $('[data-yunx-audio-choice]').hidden=item?.kind!=='video';
+ }
  const closeLogin=()=>{const surface=$('[data-yunx-login-surface]');if(!surface||surface.hidden)return;surface.hidden=true;$('[data-yunx-login-close]').hidden=true;void api.yunxAccount({action:'close'});};
  window.addEventListener('resize',closeLogin);window.addEventListener('scroll',closeLogin,true);new MutationObserver(()=>{if(panel.hidden||getComputedStyle(panel).display==='none'){closeLogin();preview.querySelectorAll('video,audio').forEach(p=>p.pause());}}).observe(panel,{attributes:true,attributeFilter:['hidden','style','class']});
  function render(result){
@@ -38,21 +66,52 @@
    auth.querySelector('[data-yunx-login-close]').onclick=async()=>{await readStatus('close');auth.querySelector('[data-yunx-login-surface]').hidden=true;auth.querySelector('[data-yunx-login-close]').hidden=true;};options.append(auth);void readStatus();
   }
   const folder=(label,id)=>{const row=document.createElement('div');row.className='yunx-item';const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=()=>void run('browse',id);row.append(b);options.append(row);};
-  if(result.parsed.canGoBack)folder('← 上一级目录','..');for(const item of result.parsed.options){if(item.kind==='folder')folder('📁 '+item.label,item.id);else selection.append(new Option(!result.parsed.platform&&result.parsed.options.every(o=>o.kind==='video'&&String(o.quality||'').trim())?item.quality:item.label,item.id));}sync();queueMicrotask(preparePreview);
+  const items=result.parsed.options;
+  qualities=!result.parsed.platform&&items.every(item=>item.kind==='video'&&String(item.quality||'').trim());
+  variants=new Map();
+  const choices=document.createDocumentFragment();
+  if(result.parsed.canGoBack)folder('← 上一级目录','..');
+  for(const item of items){
+   if(item.kind==='folder')folder('📁 '+item.label,item.id);
+   else{
+    variants.set(String(item.id),item);
+    choices.append(new Option(qualities?item.quality:item.label,item.id));
+   }
+  }
+  selection.replaceChildren(choices);
+  sync();
+  queueMicrotask(preparePreview);
+ }
+ function showDuration(seconds){
+  const label=$('[data-yunx-duration]');
+  label.hidden=!Number.isFinite(seconds)||seconds<=0;
+  if(!label.hidden)label.textContent=formatMediaVideoTime(seconds).replace(/^0/,'');
  }
  function showPlayer(result,autoplay=false){
-  clearPreview();preview.hidden=false;$('[data-yunx-empty]').hidden=true;const player=document.createElement(result.kind==='image'?'img':result.kind);player.src=result.url;if(result.kind!=='image'){player.controls=true;player.preload='auto';player.setAttribute('controlslist','nodownload noremoteplayback');player.disablePictureInPicture=true;player.onloadedmetadata=()=>{if(!player.isConnected)return;const seconds=Math.floor(player.duration),duration=$('[data-yunx-duration]');duration.hidden=!Number.isFinite(seconds)||seconds<=0;if(!duration.hidden)duration.textContent=(seconds>=3600?Math.floor(seconds/3600)+':':'')+String(Math.floor(seconds/60)%60).padStart(seconds>=3600?2:1,'0')+':'+String(seconds%60).padStart(2,'0');$('[data-yunx-quality]').textContent=player.videoWidth?player.videoWidth+' × '+player.videoHeight:'';};}preview.append(player);
+  clearPreview();
+  preview.hidden=false;
+  $('[data-yunx-empty]').hidden=true;
+  const player=document.createElement(result.kind==='image'?'img':result.kind);
+  player.src=result.url;
+  if(result.kind!=='image'){
+   player.controls=true;
+   player.preload='auto';
+   player.setAttribute('controlslist','nodownload noremoteplayback');
+   player.disablePictureInPicture=true;
+   player.onloadedmetadata=()=>{
+    if(!player.isConnected)return;
+    showDuration(player.duration);
+    $('[data-yunx-quality]').textContent=player.videoWidth?player.videoWidth+' × '+player.videoHeight:'';
+   };
+  }
+  preview.append(player);
   if(autoplay&&result.kind!=='image')void player.play().catch(()=>{});
  }
  function showPlaySurface(poster){
   clearPreview();preview.hidden=false;$('[data-yunx-empty]').hidden=true;
   const item=selected();
   if(item?.shareFallback)$('[data-yunx-quality]').textContent='优先作品页 · 备用分享版可能含水印';
-  if(item?.durationMs>0){
-   const duration=$('[data-yunx-duration]'),seconds=Math.floor(item.durationMs/1000);
-   duration.hidden=false;
-   duration.textContent=(seconds>=3600?Math.floor(seconds/3600)+':':'')+String(Math.floor(seconds/60)%60).padStart(seconds>=3600?2:1,'0')+':'+String(seconds%60).padStart(2,'0');
-  }
+  if(item?.durationMs>0)showDuration(item.durationMs/1000);
   const button=document.createElement('button');
   button.type='button';button.className='yunx-play-preview';button.setAttribute('aria-label','播放预览');
   if(poster){
@@ -86,6 +145,7 @@
  window.nativeAPI?.onMediaDownloadProgress?.(task=>{
   if(!busy||sampling||!task.videoJobId||task.videoJobId!==current?.jobId||!task.stageLabel)return;
   pushedTask=task.id;
+  clearInterval(progressTimer);progressTimer=null;
   showTransfer(task.stageLabel,task.receivedBytes,task.totalBytes);
  });
  async function run(action,id=selection.value,favorite=false,lightweight=false){
@@ -124,7 +184,7 @@
   }
   finally{if(op===operation){hideProgress();busy=false;sampling=false;if(token===revision){stop.hidden=true;sync();preparePreview();}}}
  }
- function reset(){operation++;hideProgress();busy=false;sampling=false;previewKey='';current=null;options.replaceChildren();selection.replaceChildren();actions.hidden=true;$('[data-yunx-meta]').hidden=true;$('.yunx-status').hidden=false;$('[data-yunx-title]').textContent='';$('[data-yunx-output]').value='video';clearPreview();retry.hidden=true;stop.hidden=true;}
+ function reset(){operation++;hideProgress();busy=false;sampling=false;previewKey='';current=null;variants.clear();options.replaceChildren();selection.replaceChildren();actions.hidden=true;$('[data-yunx-meta]').hidden=true;$('.yunx-status').hidden=false;$('[data-yunx-title]').textContent='';$('[data-yunx-output]').value='video';clearPreview();retry.hidden=true;stop.hidden=true;}
  function inspect({schedule=true,immediate=false,recheck=false}={}){
   clearTimeout(state.media.videoParseTimer);
   const source=input.value.trim();
@@ -190,6 +250,14 @@
   await clearing;
  };
  code.querySelector('button').onclick=()=>void parse(true);secret.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();void parse(true);}};retry.onclick=()=>void parse();
- selection.onchange=()=>{clearPreview();if(selected()?.kind!=='video')$('[data-yunx-output]').value='video';sync();preparePreview();};$('[data-yunx-output]').onchange=sync;$('[data-yunx-download]').onclick=()=>void run('download');$('[data-yunx-favorite]').onclick=()=>void run('download',selection.value,true);
+ selection.onchange=()=>{
+  // A file or folder may have no preview at all. Revoke any outstanding
+  // sample even when there is no next preview request to supersede it.
+  if(sampling){operation++;hideProgress();busy=false;sampling=false;stop.hidden=true;}
+  previewKey='';clearPreview();
+  if(selected()?.kind!=='video')$('[data-yunx-output]').value='video';
+  sync();preparePreview();
+ };
+ $('[data-yunx-output]').onchange=sync;$('[data-yunx-download]').onclick=()=>void run('download');$('[data-yunx-favorite]').onclick=()=>void run('download',selection.value,true);
  stop.onclick=async()=>{const token=++revision;clearTimeout(timer);reset();await api.yunxStop();if(token!==revision)return;stop.hidden=true;retry.hidden=!input.value.trim();message.textContent='已停止';};
 }

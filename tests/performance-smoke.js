@@ -93,7 +93,8 @@ async function run() {
   assert.strictEqual((await staleRequest)[0].id, 'fresh', 'stale data must not replace a newer request');
   assert.strictEqual((await freshRequest)[0].id, 'fresh');
 
-  const mainSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  const { mainSources, pageSources } = require('./source-reader.cjs');
+  const mainSource = mainSources();
   const mediaLibrarySource = fs.readFileSync(path.join(__dirname, '..', 'src', 'media-library.js'), 'utf8');
   const favoritesBackupSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'favorites-backup.js'), 'utf8');
   const favoritesPackageSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'favorites-package.js'), 'utf8');
@@ -103,20 +104,20 @@ async function run() {
   assert(!mainSource.includes('app.xuannian.desktop.rounded'), 'the obsolete rounded taskbar identity must not return');
   assert(favoritesBackupSource.includes("FAVORITES_BACKUP_FORMAT = 'xuannian-favorites-backup'"), 'favorites backup must use a dedicated portable format');
   assert(favoritesPackageSource.includes("favorites-data.json") && favoritesPackageSource.includes("manifest.json")
-    && favoritesPackageSource.includes("fs.renameSync(archive, destination)"), 'favorites export must use a manifest, a favorites-only data file, and an atomic replacement');
+    && favoritesPackageSource.includes("await io.rename(archive, destination)"), 'favorites export must use a manifest, a favorites-only data file, and an atomic replacement');
   assert(favoritesPackageSource.includes('normalizeImportedFavorites') && mainSource.includes('broadcastDataRefresh(saved)'), 'favorites import must normalize the package and refresh all data views');
   assert(/function createQuickWindow\(\)[\s\S]*?backgroundThrottling:\s*true/.test(mainSource), 'hidden quick window must allow Chromium background throttling');
   const warmRefreshStart = mainSource.indexOf('function scheduleQuickWindowWarmRefresh');
-  const warmRefreshEnd = mainSource.indexOf('\nfunction stopClipboardWatcher', warmRefreshStart);
+  const warmRefreshEnd = mainSource.indexOf('\n  }', warmRefreshStart);
   const warmRefreshSource = mainSource.slice(warmRefreshStart, warmRefreshEnd);
   assert(warmRefreshStart >= 0 && warmRefreshEnd > warmRefreshStart, 'quick-window refresh policy was not found');
   assert(!warmRefreshSource.includes('setTimeout('), 'hidden quick-window data refresh must not schedule background renderer work');
   assert(!warmRefreshSource.includes(".once('did-finish-load'"), 'loading quick window must not accumulate refresh listeners');
   assert(warmRefreshSource.includes('quickWindowDataDirty = true'), 'hidden quick window must retain a dirty marker for next show');
-  assert(mainSource.includes("if (fileType === 'video') return createVideoFrameThumbnail"), 'video thumbnails need an internal frame-decoding fallback');
-  assert(mainSource.includes("if (fileType === 'image') return createImageFrameThumbnail"), 'images need an internal decoder when the system thumbnail service fails');
-  assert(/fileThumbnailCache\.delete\(cacheKey\);\r?\n\s+return '';/.test(mainSource), 'failed native thumbnails must not be cached permanently');
-  assert(!mainSource.includes('fileThumbnailCache.set(cacheKey, null)'), 'empty native thumbnails must remain retryable');
+  assert(mainSource.includes("type === 'image' ? 'captureImageThumbnail' : 'captureVideoThumbnail'") &&
+    mainSource.includes('return captureFrame(resolvedPath, fileType, width, height)'), 'both image and video paths must use the internal decoder on system failure');
+  assert(mainSource.includes('if (cache.get(key) === pending)') && mainSource.includes('if (value) cache.set(key, value);'),
+    'failed or obsolete requests must not repopulate the cache');
   assert(mainSource.includes('SYSTEM_THUMBNAIL_TIMEOUT_MS = 1200'), 'system thumbnail requests must have a bounded deadline');
   assert(mainSource.includes('function createSystemFileThumbnail('), 'system thumbnail timeout wrapper must be present');
   assert(videoThumbnailSource.includes('window.captureImageThumbnail'), 'media decoder page must expose its image fallback');
@@ -127,7 +128,7 @@ async function run() {
   assert(mainSource.includes('expectMediaPortalPopupDownload(view.webContents') && mainSource.includes('dispatchTrustedMediaPortalDownloadClick') && mainSource.includes("if (disposition === 'download')"), 'an explicitly clicked result must use a trusted click and capture only verified media popups');
   assert(mainSource.includes('MEDIA_PORTAL_WORKER_WIDTH = 1280') && mainSource.includes('MEDIA_PORTAL_WORKER_HEIGHT = 900') && mainSource.includes('mainWindow.contentView.addChildView(view, 0)') && !mainSource.includes('workerWindow.showInactive()'), 'background media pages need a full rendering viewport below the application without a separate native window');
   assert(mainSource.includes('MEDIA_PORTAL_VIDEO_WAKE_MAX = 4') && mainSource.includes('MEDIA_PORTAL_VIDEO_WAKE_VISIBLE_MS = 520') && mainSource.includes("const videoResult = state?.automationMode === 'video-parse' && state?.phase === 'result'") && mainSource.includes("const wakeKind = musicSearch ? 'music search' : 'video result'"), 'video result pages must receive staged background visibility wakes just like delayed music pages');
-  assert(mainSource.includes("nativeSubmit: state.automationMode === 'video-parse' && state.phase !== 'result'") && mainSource.includes('media portal trusted submit request='), 'video parser submission must use a trusted Chromium input event without requiring a manual click');
+  assert(mainSource.includes("nativeSubmit: state.automationMode === 'video-parse' && state.phase !== 'result'") && mainSource.includes('dispatchTrustedMediaPortalDownloadClick(view, current, state)') && mainSource.includes("sendInputEvent({ type: 'mouseDown'") && mainSource.includes('button.contains(document.elementFromPoint(x,y))'), 'video parser submission must use a trusted Chromium input event without requiring a manual click');
   assert(mainSource.includes("ipcMain.handle('file:showContextMenu'"), 'local file rows need a native open/reveal context menu');
   assert(mainSource.includes("ipcMain.handle('file:startDrag'") && mainSource.includes('event.sender.startDrag({ file: value'), 'local search and media rows need a native OS file drag bridge');
   assert(!mainSource.includes("ipcMain.handle('media:clearCache'"), 'media temporary files must not expose a destructive bulk cleanup action');
@@ -146,15 +147,15 @@ async function run() {
   assert(mainSource.includes('promoteMediaPreviewToLibrary') && mainSource.includes('parsed.capturedLocalPath'), 'a completed temporary preview must become the tracked download fallback when higher qualities fail');
   assert(mainSource.includes('media portal reused cached preview for repeated source'), 'repeated video links should reuse the valid preview cache instead of re-triggering a rate-limited parse');
   assert(mainSource.includes('streamMediaPortalUrlToFile') && mainSource.includes('webContents.session.fetch'), 'captured CDN responses must have a session-aware streaming path when Electron downloadURL does not emit will-download');
-  assert(mainSource.includes('streamNodeMediaPortalUrlToFile') && mainSource.includes('retrying with Node HTTP'), 'Chromium-blocked signed CDN URLs must retry through a streaming Node HTTP transport');
-  assert(mainSource.includes('const navigationState = mediaPortalInputState;') && mainSource.includes("action === 'ignore-stale'") && mainSource.includes("action === 'wait-for-navigation'"), 'portal navigation failures must stay bound to their original request and must not fail a newer parse');
+  assert(mainSource.includes('fetchNodeMedia') && mainSource.includes('retrying with Node HTTP'), 'Chromium-blocked signed CDN URLs must retry through a streaming Node HTTP transport');
+  assert(mainSource.includes('const navigationState = services.provider.mediaPortalInputState;') && mainSource.includes("action === 'ignore-stale'") && mainSource.includes("action === 'wait-for-navigation'"), 'portal navigation failures must stay bound to their original request and must not fail a newer parse');
   assert(mainSource.includes('continueMediaPortalVideoResultWait') && mainSource.includes('shouldExtendMediaPortalVideoResultWait') && mainSource.includes('recoverMediaPortalVideoAutomation') && mainSource.includes('shouldRetryMediaPortalVideoAutomation'), 'long video parses must continue reading the existing result page before a destructive reload recovery');
   assert(mainSource.includes("xhscdn\\.com$/i.test(parsed.hostname)) return 'https://www.xiaohongshu.com/'"), 'XHS CDN downloads must use a Xiaohongshu referer instead of the Seekin page referer rejected by the CDN');
-  assert(/let reader = null;\s*const referer = mediaDownloadReferer\(url, options\.referer\);\s*const userAgent = [\s\S]*?\s*try \{/.test(mainSource), 'the XHS Node HTTP fallback must retain referer and user-agent values outside the Electron fetch try block');
+  assert(mainSource.includes('if (referer) headers.Referer = referer;') && mainSource.includes("'User-Agent': userAgent") && mainSource.includes('fetchNodeMedia(url, headers, signal)'), 'the XHS Node HTTP fallback must retain referer and user-agent values outside the Electron fetch try block');
   assert(mainSource.includes('douyinvod\\.com|bytev\\.com|douyinpic\\.com') && mainSource.includes("return 'https://www.douyin.com/'"), 'Douyin CDN downloads must use a Douyin referer instead of the Seekin page referer');
   assert(mainSource.includes('startDirectMediaPortalPreview') && mainSource.includes('startDirectTrackedMediaDownload'), 'direct CDN streaming must support both temporary previews and tracked final downloads');
   assert(mainSource.includes("const hintedKind = ['video', 'audio', 'image']") && mainSource.includes('const textualResponse ='), 'typed media actions must accept generic binary streams without accepting HTML or JSON error pages');
-  assert(mainSource.includes('ignored non-media portal download source=') && mainSource.includes('!isDirectMediaActionUrl(safeUrl) && !isExpectedMusicDownload(webContents, safeUrl)'), 'only direct media or the active song’s confirmed download link may enter the transfer path');
+  assert(mainSource.includes('ignored non-media portal download source=') && mainSource.includes('!isDirectMediaActionUrl(safeUrl) && !services.provider.isExpectedMusicDownload(webContents, safeUrl)'), 'only direct media or the active song’s confirmed download link may enter the transfer path');
   assert(mainSource.includes('MEDIA_PREVIEW_MAX_BYTES = 0'), 'Douyin preview caching must retain the selected full media source instead of forcing a lower-quality size-limited file');
   assert(mainSource.includes('isUsableMediaResponseChunk') && mainSource.includes('looksLikeTextualMediaPayload'), 'media streaming must reject HTML or JSON payloads even when a provider labels them as binary');
   assert(mainSource.includes('control: createMediaDownloadControl()') && mainSource.includes('capture.control?.cancel?.()'), 'cancelling a preview must abort its direct network stream');
@@ -182,19 +183,22 @@ async function run() {
   assert(mediaLibrarySource.includes('async function deleteMediaCollection'), 'media collections need a file-preserving delete path');
   assert(mediaLibrarySource.includes('movePathAcrossVolumes') && mediaLibrarySource.includes('preserved, folders, otherFiles'), 'deleting a media collection must preserve nested folders and non-media files');
   assert(!mediaLibrarySource.includes('收藏夹中包含子文件夹或非媒体文件'), 'complex collection contents must no longer block collection deletion');
-  assert(mediaLibrarySource.includes("portalUrl: SEEKIN_UNIVERSAL_PORTAL") && mediaLibrarySource.includes("autoDownloadQuality: 'highest'"), 'all supported video providers must start with Seekin while retaining highest-quality automation');
-  assert(mediaLibrarySource.includes("id: 'tiktok'") && mediaLibrarySource.includes("label: 'DLPanda'"), 'provider routing must retain its configured fallback routes after the Seekin primary');
+  const { VIDEO_PROVIDERS } = require('../src/media-library');
+  assert(VIDEO_PROVIDERS.filter(provider => provider.id !== 'douyin').every(provider =>
+    provider.portals[0].label === 'Seekin' && provider.portalUrl === provider.portals[0].url));
+  assert.equal(VIDEO_PROVIDERS.find(provider => provider.id === 'douyin').autoDownloadQuality, 'highest');
+  assert.equal(VIDEO_PROVIDERS.find(provider => provider.id === 'tiktok').portals[1].label, 'DLPanda');
   assert(mainSource.includes("reason: 'provider-server-failed'") && mainSource.includes('seekinProviderRetryCount'), 'the primary provider must retry its explicit server failure before fallback routing begins');
   assert(mediaLibrarySource.includes('function scoreMediaDownloadQualityLabel('), 'highest-quality download selection must use a deterministic quality scorer');
   assert(!mediaLibrarySource.includes('fetch('), 'media library must not call third-party private download APIs');
 
-  const indexSource = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const indexSource = pageSources('index.html');
   assert(!indexSource.includes('data-media-kind="image"'), 'the redundant image category must be removed from the media-library selector');
-  assert(mainSource.includes("mediaCollectionDirectory(rootPath, 'image'") && indexSource.includes('<option value="image">图片</option>'), 'cover downloads need the local image filter');
+  assert(mainSource.includes("ensureMediaDestination(rootPath, 'image'") && indexSource.includes('<option value="image">图片</option>'), 'cover downloads need the local image filter');
   assert(mainSource.includes("ipcMain.handle('media:clearDownloadHistory'") && indexSource.includes('clearMediaDownloadHistory()'), 'completed download history must support one-click clearing without touching media files');
   assert(indexSource.includes('id="mediaDownloadViewAll"') && indexSource.includes('async function openAllMediaDownloads()') && indexSource.includes("state.media.tab='downloads'") && indexSource.includes("switchView('media',{skipCoach:true})"), 'download history must offer a direct route to the complete downloaded-media list');
-  const quickSource = fs.readFileSync(path.join(__dirname, '..', 'quick.html'), 'utf8');
-  const stickySource = fs.readFileSync(path.join(__dirname, '..', 'sticky.html'), 'utf8');
+  const quickSource = pageSources('quick.html');
+  const stickySource = pageSources('sticky.html');
   const wheelSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'wheel-scroll.js'), 'utf8');
   const packageVersion = require('../package.json').version;
   assert(indexSource.includes(`<title>玄念${packageVersion}</title>`), 'main window title must match the packaged version');
@@ -217,7 +221,7 @@ async function run() {
   assert(mainSource.includes("view.webContents.on('enter-html-full-screen'") && mainSource.includes('mediaPortalHtmlFullscreen'), 'embedded native fullscreen must expand the media view to the full application window');
   assert(mainSource.includes("permission === 'fullscreen'") && mainSource.includes('setPermissionCheckHandler') && mainSource.includes("mediaPortalPresentationMode === 'preview'"), 'native fullscreen permission must be granted only to the main app and active embedded preview');
   assert(mediaStyleSource.includes('.media-portal-stage{position:relative;flex:1;min-height:0') && mediaStyleSource.includes('.media-video-frame{flex:1 1 0;min-height:96px') && mediaStyleSource.includes('@media (max-height:650px)'), 'video preview and lower actions must shrink into the available small-window height');
-  assert(mainSource.includes("directUrl.startsWith('blob:')") && mainSource.includes("electronSession.on('will-download', onDownload)"), 'parsed blob videos must start through the tracked Electron download session');
+  assert(mainSource.includes("url.startsWith('blob:')") && mainSource.includes("electronSession.on('will-download', (event, item, webContents)") && mainSource.includes('target.pendingStart?.finish({ ok: true, filename })'), 'parsed blob videos must start through the tracked Electron download session');
   assert(indexSource.includes('id="mediaVideoQualitySelect"') && indexSource.includes('selectedActionId') && indexSource.includes("downloadParsedMediaVideo(favorite?'favorite':'download',collection,selectedAction?.id||selectedQualityIndex)"), 'Douyin media actions and legacy quality choices must reach the native download bridge');
   assert(mainSource.includes("{ id: 'video', label: '视频', kind: 'video' }") && mainSource.includes("{ id: 'backup', label: '备用下载', kind: 'video' }") && mainSource.includes("{ id: 'audio', label: '音频', kind: 'audio' }") && mainSource.includes("{ id: 'image', label: '封面图片', kind: 'image' }"), 'Douyin results must expose four plain download item labels');
   assert(mainSource.includes('await movePathAcrossVolumes(sourcePath, destination);') && mainSource.includes("parsed.capturedLocalPath = '';"), 'completed preview caches must move into the selected library instead of being downloaded or copied again');
@@ -231,12 +235,12 @@ async function run() {
   assert(indexSource.includes('data-music-action="lyrics"') && indexSource.includes('data-music-action="download"') && indexSource.includes('data-music-action="favorite"') && !indexSource.includes('data-music-format-choice'), 'each music result must expose lyrics, direct download and favorite-download actions without a misleading quality chooser');
   assert(indexSource.includes('class="black-btn media-music-favorite-button"') && indexSource.includes('aria-label="下载并收藏"') && indexSource.includes("iconSvg('bookmark')"), 'favorite-download must use an accessible bookmark icon without changing its action');
   assert(indexSource.includes("api.showItemContextMenu('music-search-result'") && mainSource.includes("kind === 'music-search-result'"), 'right-clicking a music search result must expose playback, download, favorite-download and lyrics actions');
-  assert(mainSource.includes("ipcMain.handle('media:downloadMusicLyrics'") && mainSource.includes('extractGequbaoLyrics') && mainSource.includes("mediaCollectionDirectory(downloadPath, 'audio')"), 'lyrics must be extracted from the selected result and saved beside downloaded music');
+  assert(mainSource.includes("ipcMain.handle('media:downloadMusicLyrics'") && mainSource.includes('extractGequbaoLyrics') && mainSource.includes("ensureMediaDestination(downloadPath, 'audio')"), 'lyrics must be extracted from the selected result and saved beside downloaded music');
   assert(mainSource.includes('rememberCompletedMediaDownload(completedTask)') && mainSource.includes("taskId = `lyrics-${Date.now()}") && mainSource.includes("notifyMediaDownloadProgress(progressTask('downloading'))"), 'lyrics downloads must use the visible tracked-download pipeline and persist completed history');
-  assert(mediaLibrarySource.includes("'ape', 'lrc'") && mediaLibrarySource.includes('lyrics: isLyricsPath(entry.name)') && indexSource.includes("mediaKindLabel(lyrics?'lyrics':item.kind)") && indexSource.includes("lyrics:'歌词'"), 'downloaded LRC files must appear in the music list as lyrics');
+  assert(mediaLibrarySource.includes("'ape', 'lrc'") && mediaLibrarySource.includes('lyrics: isLyricsPath(entry.name)') && indexSource.includes("?'lyrics':item.kind") && indexSource.includes('mediaKindLabel(kind)') && indexSource.includes("lyrics:'歌词'"), 'downloaded LRC files must appear in the music list as lyrics');
   assert(indexSource.includes('canFavorite:!(item.lyrics') && mainSource.includes("options.canFavorite !== false") && mediaLibrarySource.includes("if (isLyricsPath(source)) return { ok: false"), 'lyrics must not expose or accept favorite actions');
-  assert(indexSource.includes("mediaKindIcon(lyrics?'lyrics':item.kind)") && indexSource.includes("kind==='lyrics'") && mediaStyleSource.includes('.media-kind.lyrics'), 'lyrics rows must use a distinct document icon and color treatment');
-  assert(mainSource.includes('async function openLocalFile(filePath)') && mainSource.includes("{ command: 'notepad.exe'") && mainSource.includes("args: ['-a', 'TextEdit', target]") && mainSource.includes('if (isLyricsPath(target) && await openLyricsInTextEditor(target))'), 'lyrics must open in a text editor without relying on an LRC file association');
+  assert(indexSource.includes('mediaKindIcon(kind)') && indexSource.includes("lyrics?'打开歌词':'打开文件'") && indexSource.includes("kind==='lyrics'") && mediaStyleSource.includes('.media-kind.lyrics'), 'lyrics rows must use a distinct document icon and color treatment');
+  assert(mainSource.includes('async function openLocalFile(target, taskId)') && mainSource.includes("{ command: 'notepad.exe'") && mainSource.includes("args: ['-a', 'TextEdit', target]") && mainSource.includes('if (isLyricsPath(target) && await openLyricsInTextEditor(target))'), 'lyrics must open in a text editor without relying on an LRC file association');
   assert(indexSource.includes('data-music-preview=') && indexSource.includes('data-music-preview-audio') && indexSource.includes('previewMediaMusicVersion'), 'each music result must support inline playback with a seekable native audio control');
   assert(indexSource.includes('MEDIA_PORTAL_HEALTH_KEY') && indexSource.includes('recordMediaPortalFailure') && indexSource.includes('MEDIA_PORTAL_IMMEDIATE_DAILY_FAILURES') && indexSource.includes('nextHealthyMediaPortalIndex'), 'verified site failures must be skipped for the rest of the local day without treating one content failure as a site outage');
   assert(!indexSource.includes('高清音质') && indexSource.includes('handleMediaMusicResultAction(Number(action.dataset.musicIndex),action.dataset.musicAction)'), 'music result actions must route directly without exposing an unverified high-quality option');
@@ -259,7 +263,7 @@ async function run() {
   assert(/class="media-nav-left"[\s\S]*?id="mediaTabs"[\s\S]*?data-media-tab="downloads"[\s\S]*?data-media-tab="favorites"/.test(indexSource), 'downloaded media and favorites must form a left-side group in that order');
   assert(/data-media-tab="downloads"[\s\S]*?<svg[\s\S]*?<span>已下载<\/span>/.test(indexSource) && /data-media-tab="favorites"[\s\S]*?<svg[\s\S]*?<span>我的收藏<\/span>/.test(indexSource), 'downloaded and favorite tabs must include distinguishing icons');
   assert(indexSource.includes('data-download-task-delete') && indexSource.includes('handleMediaDownloadTaskDoubleClick') && indexSource.includes('handleMediaDownloadTaskContextMenu'), 'download history must support delete, double-click open, and file context actions');
-  assert(indexSource.includes("action('open',lyrics?'打开歌词':'打开文件',fileActionIcon('open'))") && indexSource.includes('api.openPath(filePath,taskId)') && indexSource.includes('id="mediaInlineAudio"'), 'inline audio must keep the separate system open action');
+  assert(indexSource.includes("action('open','打开文件',fileActionIcon('open'))") && indexSource.includes("p.open.title=lyrics?'打开歌词':'打开文件'") && indexSource.includes('api.openPath(filePath,taskId)') && indexSource.includes('id="mediaInlineAudio"'), 'inline audio must keep the separate system open action');
   assert(indexSource.includes("['queued','paused','interrupted'].includes(task.status)") && indexSource.includes('api.cancelMediaDownloadTask(task.id)') && indexSource.includes('knownSize'), 'queued, paused and interrupted downloads must expose a removable task action and show the size when known');
   assert(indexSource.includes('bindReliableMediaButton') && mainSource.includes('!parsed.embeddedPreview') && mediaStyleSource.includes('display:inline-flex;align-items:center;justify-content:center'), 'video actions must hide the native browser layer and use their full visible button bounds');
   assert(indexSource.includes('id="createMediaCollectionFromPicker"') && indexSource.includes("api.createMediaCollection('favorites',kind,name)"), 'the favorite collection picker must support creating and selecting a new category');
@@ -272,16 +276,21 @@ async function run() {
   assert(indexSource.includes("api.showItemContextMenu('note-category'"), 'right-clicking a favorite category must open its management menu');
   assert(indexSource.includes("api.showItemContextMenu('note-category-empty')"), 'right-clicking favorite category blank space must open its create menu');
   assert(indexSource.includes('api.setNativeTheme(actual)'), 'theme changes must be forwarded to native context menus');
-  assert(indexSource.includes('async function deleteNoteCategory('), 'favorite category deletion must reuse a guarded data operation');
+  assert(indexSource.includes('async function deleteCategory(') && indexSource.includes('return deleteCategory(false,id)'), 'favorite category deletion must reuse a guarded data operation');
   assert(indexSource.includes('id="settingMediaDownloadPath"') && indexSource.includes('id="settingMediaFavoritePath"'), 'media paths must live in settings');
   assert(!indexSource.includes('id="clearMediaCache"') && !indexSource.includes('function clearMediaCache('), 'media temporary storage must not expose bulk cache deletion');
   assert(!indexSource.includes('id="mediaDownloadCollections"'), 'downloaded media must not be split into categories');
   assert(indexSource.includes('function showMediaCollectionPicker('), 'favoriting media must ask for a target category');
   assert(indexSource.includes("const MEDIA_LIBRARY_OVERSCAN=10"), 'media lists must render a bounded viewport buffer');
-  assert(indexSource.includes('class="media-virtual-spacer"'), 'media lists must use virtual top and bottom spacers');
+  assert(indexSource.includes("spacer:'media-virtual-spacer'") && indexSource.includes("function mountRowWindow("), 'media lists must use virtual top and bottom spacers');
   assert(indexSource.includes("addEventListener('drop',handleMediaFavoriteDrop)") && indexSource.includes("addEventListener('drop',handleMediaFavoriteListDrop)"), 'favorite media must support drag-and-drop categorization and ordering');
   assert(indexSource.includes('MEDIA_FAVORITE_ORDER_KEY') && indexSource.includes('updateMediaFavoriteOrder('), 'favorite media order must persist across view changes and restarts');
-  assert(indexSource.includes('getFileThumbnail: (filePath,size)=> nativeApi.getFileThumbnail'), 'unified renderer API must forward native thumbnail requests');
+  const createBridge = require('node:vm').runInNewContext(
+    fs.readFileSync(path.join(__dirname, '../src/ui/index/bridge.js'), 'utf8') + '\ncreateUnifiedAPI');
+  const native = { getFileThumbnail(file, size) { assert.equal(this, native); return [file, size.width]; } };
+  const fallback = { getFileThumbnail() { return 'preview'; } };
+  assert.deepStrictEqual(createBridge(native, fallback).getFileThumbnail('test.png', { width: 96 }), ['test.png', 96]);
+  assert.equal(createBridge({}, fallback).getFileThumbnail(), 'preview');
   assert(indexSource.includes('<svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"></circle><path d="m15 15 5 5"></path></svg>'), 'full-disk search navigation must use a plain magnifying-glass icon');
   assert(!indexSource.includes('<path d="M4 4h5"></path><path d="M4 4v5"></path>'), 'full-disk search navigation must not include the old corner mark');
   assert(indexSource.includes('id="mediaView"'), 'main window must expose the media library view');
@@ -294,8 +303,11 @@ async function run() {
   assert(mainSource.includes('MEDIA_PREVIEW_MAX_AGE_MS') && mainSource.includes('mediaPreviewCachePath') && mainSource.includes('setMediaPortalPresentationMode'), 'captured previews must use a one-day managed cache and render inside the media stage');
   assert(indexSource.includes("state.fileSearch.clickTimer=setTimeout(()=>performFileSearchAction('copy',index,clickedPath),220)"), 'single-click copy must stay bound to the original file while rows refresh');
   assert(indexSource.includes("api.showFileContextMenu(item.path)"), 'full-disk results must expose the local file context menu');
-  assert(indexSource.includes('data-file-index="${index}" draggable="true"'), 'full-disk result rows must be draggable');
-  assert(indexSource.includes("handleMediaFileDragStart(event,'downloads')") && indexSource.includes("handleMediaFileDragStart(event,'favorites')"), 'downloaded and favorite media rows must both start native file drags');
+  assert(indexSource.includes('row.draggable=true;') && indexSource.includes('row.dataset.fileIndex=index;'), 'full-disk result rows must be draggable');
+  assert(indexSource.includes("[['downloads','Downloads'],['favorites','Favorites']]") &&
+    indexSource.includes("addEventListener('dragstart',event=>handleMediaFileDragStart(event,tab))") &&
+    indexSource.includes("addEventListener('dragleave',handleMediaFavoriteWindowDragLeave)"),
+    'both media lists must use the native drag handler, with internal favorite drag support');
   assert(indexSource.includes('function beginNativeFileDrag(') && indexSource.includes('api.startFileDrag?.(filePath,taskId)') && indexSource.includes('handleMediaDownloadTaskDragStart'), 'renderer file drags must cross the preload bridge');
   assert(indexSource.includes('id="startClipboardBatchDelete"') && indexSource.includes('id="selectAllClipboardBatchDelete"') && indexSource.includes('id="confirmClipboardBatchDelete"') && indexSource.includes('id="cancelClipboardBatchDelete"'), 'clipboard toolbar must expose select-all, enter, confirm, and cancel batch-delete controls');
   assert(indexSource.includes('clipboardBatchDelete: {active:false,selectedIds:new Set(),revision:0,busy:false}'), 'clipboard batch selection must use persistent in-memory state');
