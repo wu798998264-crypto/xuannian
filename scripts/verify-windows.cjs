@@ -40,14 +40,17 @@ async function verifyBundle() {
   assert.equal(pkg.version, version);
   assert.equal(pkg.main, main);
   const entries = new Set(asar.listPackage(archive).map(name => name.replace(/\\/g, '/').replace(/^\//, '')));
+  const ui = require('./prepare-renderers.cjs').compilePages();
   const files = [
-    'index.html', 'quick.html', 'sticky.html', 'screenshot-select.html',
-    ...enumerate(project, 'src').filter(file => !/^src\/native\/.+\.(?:cs|m|exe)$/.test(file) && file !== 'src/xuannian-logo.png'),
+    ...ui.files.keys(), 'screenshot-select.html',
+    ...enumerate(project, 'src').filter(file => !/^src\/(?:native\/.+\.(?:cs|m|exe)|ui\/.+\.js)$/.test(file)
+      && file !== 'src/xuannian-logo.png'),
     ...enumerate(project, 'integration'),
   ];
   for (const file of files) {
     assert(entries.has(file), 'Missing ' + file);
-    assert.equal(sha(extract(file)), sha(fs.readFileSync(path.join(project, file))), file);
+    const expected = ui.files.get(file) ?? fs.readFileSync(path.join(project, file));
+    assert.equal(sha(extract(file)), sha(expected), file);
   }
   for (const name of [...Object.keys(dependencies), 'pend', 'buffer-crc32']) {
     const json = 'node_modules/' + name + '/package.json';
@@ -55,6 +58,7 @@ async function verifyBundle() {
     assert.equal(JSON.parse(extract(json)).version, JSON.parse(fs.readFileSync(path.join(project, json))).version, name);
   }
   for (const name of entries) {
+    assert(!/^src\/ui\/.+\.js$/.test(name), 'Unexpected duplicate renderer ' + name);
     assert(!/^(?:artifacts|qa|tests|scripts|dist-|Downloads|build|\.git)(?:\/|$)|(?:^|\/)(?:xuannian-(?:data|records|media-download-history)\.json|upgrade-checkpoints|clipboard-images|xuannian-assets|\.env)(?:\/|$)|\.(?:mp4|wav|sqlite|log|db)$/i.test(name), name);
   }
   const resourcesToCompare = build.extraResources.filter(item => item.to.startsWith('native/') || item.to.startsWith('icons/'));
@@ -78,7 +82,7 @@ async function verifyBundle() {
   }
   const bytes = fs.readFileSync(archive);
   assert(!bytes.includes('xn-media-actions-') && !bytes.includes('xn-live-task-'));
-  return { applicationFiles:files.length, mediaFiles:media.files.length, helpers:4, searchBinaries:2,
+  return { applicationFiles:files.length, rendererInputs:ui.included.size, mediaFiles:media.files.length, helpers:4, searchBinaries:2,
     shellIcon:sha(extract('src/xuannian-logo.ico')), trayIcon:sha(extract('src/xuannian-tray.ico')), asarSha256:sha(bytes) };
 }
 

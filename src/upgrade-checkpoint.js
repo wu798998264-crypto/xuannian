@@ -78,11 +78,33 @@ function repairAttachments(data, file) {
       changed = true;
     }
   }
-  if (changed) {
+  if (changed && file) {
     fs.copyFileSync(file, file + '.damaged-' + crypto.randomUUID(), fs.constants.COPYFILE_EXCL);
     writeJsonAtomicSync(file, JSON.stringify(data), { backup:false });
   }
   return data;
+}
+
+// Read retired profiles without restoring, overwriting or repairing their files.
+// A journal belongs to its own snapshot. Applying it after a cross-profile
+// merge can replace the entire combined history, including unrelated copies.
+function readLegacySnapshot(dir) {
+  function read(kind) {
+    const file = path.join(dir, kind);
+    const bytes = readOptional(file);
+    const current = parseData(bytes, kind);
+    if (current) return current;
+    const backup = readOptional(file + '.bak');
+    return bytes || backup ? parseData(backup, kind) : undefined;
+  }
+  try {
+    const data = read(MAIN);
+    if (!data) return null;
+    const journal = read(JOURNAL);
+    // Defer a damaged profile instead of resurrecting deleted copies. It
+    // remains eligible for import after the original is repaired or remounted.
+    return journal === null ? null : applyJournal(repairAttachments(data), journal);
+  } catch { return null; }
 }
 
 function loadChecked(dir, kind) {
@@ -214,4 +236,4 @@ async function prepareUpgradeCheckpoint({ profile, vault, version, includeAssets
   }
 }
 
-module.exports = { validAttachments, physicalKey, prepareUpgradeCheckpoint, readProfile, applyJournal };
+module.exports = { validAttachments, physicalKey, prepareUpgradeCheckpoint, readProfile, readLegacySnapshot, applyJournal };

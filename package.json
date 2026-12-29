@@ -42,22 +42,26 @@
     "compression": "maximum",
     "asar": true,
     "disableAsarIntegrity": true,
+    "beforePack": "./scripts/prepare-renderers.cjs",
     "afterPack": "scripts/afterPack.js",
     "electronLanguages": [
       "zh-CN"
     ],
     "files": [
-      "index.html",
-      "quick.html",
-      "sticky.html",
       "screenshot-select.html",
       "src/**/*",
+      "!src/ui/**/*.js",
       "!src/native/*.cs",
       "!src/native/*.m",
       "!src/native/*.exe",
       "!src/xuannian-logo.png",
       "package.json",
-      "integration/**/*"
+      "integration/**/*",
+      {
+        "from": "build/renderers",
+        "to": ".",
+        "filter": ["index.html", "quick.html", "sticky.html", "index.scripts.js", "quick.scripts.js", "sticky.scripts.js"]
+      }
     ],
     "extraResources": [
       {

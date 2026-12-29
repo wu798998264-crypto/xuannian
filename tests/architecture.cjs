@@ -11,6 +11,9 @@ const root = path.join(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 
 function checkPages() {
+  const { files } = require('../scripts/prepare-renderers.cjs').compilePages();
+  const routes = require('../package.json').build.files.find(entry => entry.from === 'build/renderers');
+  assert.deepEqual([...files.keys()].sort(), [...routes.filter].sort());
   const ids = new Set();
   for (const [page, expected] of Object.entries(baseline.views)) {
     const html = read(page);
@@ -22,9 +25,23 @@ function checkPages() {
       ids.add(page + '#' + id);
     }
     for (const id of expected) assert(seen.has(id), 'Missing ' + page + '#' + id);
+    const packed = files.get(page);
+    const script = page.replace('.html', '.scripts.js');
+    if (page === 'screenshot-select.html') {
+      assert(require('../package.json').build.files.includes(page));
+    } else {
+      assert.equal(packed.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, ''), staticHtml);
+      assert(packed.includes('<script src="' + script + '" defer></script>'));
+    }
+    let offset = 0;
     const code = [];
     for (const [, tag, src, content] of html.matchAll(/<script([^>]*?\bsrc="([^"]+)"[^>]*|[^>]*)>([\s\S]*?)<\/script>/g)) {
-      if (!tag.includes('type="module"')) code.push(src ? read(src) : content);
+      const value = src ? read(src) : content;
+      if (!tag.includes('type="module"')) code.push(value);
+      if (!src) continue;
+      const at = files.get(script).indexOf(value, offset);
+      assert(at >= offset, page + ' omits or reorders ' + src);
+      offset = at + value.length;
     }
     new vm.Script(code.join('\n;\n'), { filename: page });
     for (const [, css] of html.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)) {

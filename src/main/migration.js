@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { app } = require('electron');
 const { execFileSync } = require('child_process');
-const { physicalKey, readProfile } = require('../upgrade-checkpoint');
+const { physicalKey, readProfile, readLegacySnapshot, applyJournal } = require('../upgrade-checkpoint');
 const { writeJsonAtomicSync } = require('../data-persistence');
 const { userDataFile, readDataJson } = require('./platform');
 
@@ -19,7 +19,8 @@ module.exports = function createMigration(services) {
 
   function startupMigrationFingerprint(filePath) {
     try {
-      const stat = fs.statSync(filePath);
+      const stat = fs.statSync(filePath, { throwIfNoEntry:false });
+      if (!stat?.isFile()) return '';
       return `${stat.size}:${Math.round(stat.mtimeMs)}`;
     } catch {
       return '';
@@ -82,13 +83,13 @@ module.exports = function createMigration(services) {
     };
     next.records = mergeArrayByKey(next.records, incoming.records, recordMergeKey, true)
       .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
-    next.noteProjects = mergeArrayByKey(next.noteProjects, incoming.noteProjects, projectMergeKey, false);
-    next.notes = mergeArrayByKey(next.notes, incoming.notes, noteMergeKey, true)
-      .sort((a, b) => (Number(a.order || 0) - Number(b.order || 0)) || (Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0)));
-    next.stickyProjects = mergeArrayByKey(next.stickyProjects, incoming.stickyProjects, projectMergeKey, false);
-    next.stickyNotes = mergeArrayByKey(next.stickyNotes, incoming.stickyNotes, noteMergeKey, true)
-      .sort((a, b) => (Number(a.order || 0) - Number(b.order || 0)) || (Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0)));
-    next.inspirationCategories = mergeArrayByKey(next.inspirationCategories, incoming.inspirationCategories, projectMergeKey, false);
+    for (const field of ['noteProjects','stickyProjects','inspirationCategories']) {
+      next[field] = mergeArrayByKey(next[field], incoming[field], projectMergeKey);
+    }
+    for (const field of ['notes','stickyNotes']) {
+      next[field] = mergeArrayByKey(next[field], incoming[field], noteMergeKey, true)
+        .sort((a, b) => (Number(a.order || 0) - Number(b.order || 0)) || (Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0)));
+    }
     next.inspirations = mergeArrayByKey(next.inspirations, incoming.inspirations, noteMergeKey, true)
       .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
     return next;
@@ -110,7 +111,7 @@ module.exports = function createMigration(services) {
     }
   }
 
-  function candidateUserDataFiles(primaryFile, primary, mirrors) {
+  function legacyProfiles(primary, mirrors, migrated, storagePaths) {
     const appData = app.getPath('appData');
     const names = new Set([
       'xuannian',
@@ -138,18 +139,37 @@ module.exports = function createMigration(services) {
     for (const registryPath of registryStoragePaths()) dirs.add(registryPath);
     const primaryStorage = primary?.settings?.storagePath;
     if (primaryStorage && path.isAbsolute(primaryStorage)) dirs.add(primaryStorage);
-    for (const dir of [...dirs]) {
-      // This synchronous scan only needs the storage path. Avoid reparsing
-      // the current vault for every startup check, including the common case
-      // where userData is already one of the named migration directories.
-      const file = path.join(dir, 'xuannian-data.json');
-      const key = physicalKey(dir);
-      if (mirrors.has(key)) continue;
-      const data = file === primaryFile ? primary : readDataJson(file, null);
-      const storagePath = data?.settings?.storagePath;
-      if (storagePath && path.isAbsolute(storagePath)) dirs.add(storagePath);
+    const pending = [];
+    const targets = new Set();
+    const seen = new Set(mirrors);
+    function inspect(dir, followStorage) {
+      const file = path.resolve(dir, 'xuannian-data.json');
+      const key = file.toLocaleLowerCase('en-US');
+      const current = startupMigrationFingerprint(file);
+      // An old backup left behind after an intentional deletion must not
+      // trigger a second migration of an already imported directory.
+      if (!current && primary && migrated[key]) return;
+      const fingerprint = current || startupMigrationFingerprint(file + '.bak');
+      if (!fingerprint) return;
+      const identity = physicalKey(dir);
+      if (seen.has(identity)) return;
+      seen.add(identity);
+      const done = primary && migrated[key] === fingerprint;
+      // A retired library can be large. Once migrated, the only thing we
+      // still need on startup is the location of its own storage directory.
+      let storage = storagePaths[key];
+      if (!done || (followStorage && storage === undefined)) {
+        const incoming = readLegacySnapshot(dir);
+        if (!incoming) return;
+        storage = incoming.settings?.storagePath || '';
+        if (!done) pending.push({ file, key, fingerprint, incoming });
+        storagePaths[key] = storage;
+      }
+      if (followStorage && typeof storage === 'string' && path.isAbsolute(storage)) targets.add(storage);
     }
-    return [...dirs].map((dir) => path.join(dir, 'xuannian-data.json'));
+    for (const dir of dirs) inspect(dir, true);
+    for (const dir of targets) inspect(dir, false);
+    return pending;
   }
 
   function backupStartupData(filePath, required = false) {
@@ -175,38 +195,28 @@ module.exports = function createMigration(services) {
     const profile = verified || readProfile(path.dirname(primaryFile));
     const currentRaw = profile.mirrored ? profile.selected : profile.primary;
     const mirrors = new Set((profile.mirrored ? profile.roots : [profile.roots[0]]).map(physicalKey));
-    const candidates = new Set(candidateUserDataFiles(primaryFile, currentRaw, mirrors).map(file => path.resolve(file)));
     const migrationState = readDataJson(startupMigrationStateFile(), null);
     const migratedFiles = migrationState?.files && typeof migrationState.files === 'object' ? migrationState.files : {};
-    const pendingCandidates = [];
-    for (const file of candidates) {
-      const key = file.toLocaleLowerCase('en-US');
-      if (mirrors.has(physicalKey(path.dirname(file)))) continue;
-      const fingerprint = startupMigrationFingerprint(file);
-      if (!fingerprint || (currentRaw && migratedFiles[key] === fingerprint)) continue;
-      const incoming = readDataJson(file, null);
-      if (!incoming || typeof incoming !== 'object') continue;
-      pendingCandidates.push({ file, key, fingerprint, incoming });
-    }
+    const storagePaths = { ...migrationState?.storagePaths };
+    const knownLocations = Object.keys(storagePaths).length;
+    const pendingCandidates = legacyProfiles(currentRaw, mirrors, migratedFiles, storagePaths);
     if (!currentRaw || pendingCandidates.length) backupStartupData(primaryFile);
-    let merged = currentRaw && typeof currentRaw === 'object' ? currentRaw : services.store.defaultData();
-    let changed = false;
+    let merged = applyJournal(currentRaw || services.store.defaultData(), profile.journal);
+    const before = currentRaw && pendingCandidates.length ? JSON.stringify(merged) : null;
     for (const { file, key, fingerprint, incoming } of pendingCandidates) {
       backupStartupData(file);
-      const beforeSerialized = JSON.stringify(merged);
       merged = mergeDataSnapshots(merged, incoming);
-      if (JSON.stringify(merged) !== beforeSerialized) changed = true;
       migratedFiles[key] = fingerprint;
     }
-    if (!currentRaw || changed) {
+    if (!currentRaw || (before !== null && JSON.stringify(merged) !== before)) {
       // Run the same normalization on a first migration as on a normal restart.
-      merged = services.store.loadData({ clone: false, profile: { selected: merged, journal: profile.journal } });
+      merged = services.store.loadData({ clone: false, profile: { selected: merged } });
       services.store.saveData(merged, { skipLocalizeAssets: true, sync: true, clone: false, preserveRecords: true });
     } else {
       services.store.loadData({ profile, clone: false });
     }
-    if (pendingCandidates.length) {
-      writeJsonAtomicSync(startupMigrationStateFile(), JSON.stringify({ version: 1, files: migratedFiles }));
+    if (pendingCandidates.length || knownLocations !== Object.keys(storagePaths).length) {
+      writeJsonAtomicSync(startupMigrationStateFile(), JSON.stringify({ version: 1, files: migratedFiles, storagePaths }));
     }
     startupDataProtectionComplete = true;
   }

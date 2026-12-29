@@ -16,7 +16,7 @@ const core = [
     'architecture.cjs', 'build-launcher.cjs', 'quick-records.js', 'collection-changes.cjs', 'record-encoding.cjs',
     'text-search.cjs', 'mac-hotkeys.js', 'clipboard-events.cjs', 'capture-lifecycle.cjs',
     'favorites-backup.js', 'favorites-archive.js', 'favorites-package.js', 'favorites-zip-encoding.js',
-    'asset-migration.cjs', 'upgrade-checkpoint.js', 'profile-state.cjs', 'failure-recovery.cjs',
+    'asset-migration.cjs', 'upgrade-checkpoint.js', 'profile-state.cjs', 'migration-journals.cjs', 'failure-recovery.cjs',
     'persistence-stress.js', 'file-search.js', 'search-recovery.cjs', 'file-actions.cjs', 'thumbnails.cjs',
     'update-resume.cjs', 'media-library.js', 'media-downloads.js', 'media-integrity.cjs',
     'media-app-launcher.js', 'media-portal-automation.js', 'portal-lifetime.cjs', 'media-route.mjs',
@@ -25,7 +25,7 @@ const core = [
   ].map(name => node(name)),
   windows(node('windows-upgrade.js')), windows(node('windows-taskbar.cjs')), windows(node('platform-io.cjs')),
 ];
-const clipboard = ['', '--preflight=custom', '--preflight=migration', '--preflight=recovery',
+const clipboard = ['', '--preflight=custom', '--preflight=migration', '--preflight=two-journals', '--preflight=recovery',
   '--rich', '--image', '--file', '--fallback'].map(flag => windows(desktop('clipboard-startup-electron.js',
   flag.startsWith('--preflight') ? 'STARTUP_PREFLIGHT_OK' : flag === '--fallback' ? 'CLIPBOARD_FALLBACK_OK' : 'CLIPBOARD_BOOT_OK',
   ...flag ? [flag] : [])));

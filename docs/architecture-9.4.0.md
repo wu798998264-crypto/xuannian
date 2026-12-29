@@ -6,7 +6,7 @@
 
 | 需求 | 主要代码 | 必查测试 |
 | --- | --- | --- |
-| 启动、退出、升级保护 | `src/main.js`、`src/main/migration.js`、`src/upgrade-checkpoint.js` | `upgrade-checkpoint.js`、`windows-upgrade.js`、`clipboard-startup-electron.js` |
+| 启动、退出、升级保护 | `src/main.js`、`src/main/migration.js`、`src/upgrade-checkpoint.js` | `upgrade-checkpoint.js`、`windows-upgrade.js`、`migration-journals.cjs`、`clipboard-startup-electron.js` |
 | 资料、分类、收藏、回收记录 | `src/main/store.js`、`src/main/sync.js`、`src/collection-commands.js`、`src/note-changes.js` | `profile-state.cjs`、`failure-recovery.cjs`、`performance-interactions-electron.cjs` |
 | 附件、迁移、备份包 | `src/main/attachments.js`、`src/main/asset-migration.js`、`src/favorites-*.js` | `asset-migration.cjs`、`favorites-package.js`、`favorites-transfer-electron.js` |
 | 剪贴板采集、粘贴 | `src/main/clipboard*.js`、`src/main/paste-target.js`、`src/native/` | `clipboard-events.cjs`、`capture-lifecycle.cjs`、`platform-io.cjs` |
@@ -15,7 +15,7 @@
 | 媒体、解析、任务、发布文件 | `src/main/media-*.js`、`src/main/embedded-browser.js`、`src/yunx-*`、`src/media-*.js`、`integration/` | `video-task-electron.cjs`、`media-stream-electron.cjs`、`media-navigation-electron.js`、`media-progress-electron.js` |
 | 自动更新 | `src/main/updates.js`、`src/release-*`、`scripts/build.js` | `update-resume.cjs`、`build-launcher.cjs`、`scripts/verify-windows.cjs` |
 
-表中的测试默认位于 `tests/`。页面脚本分别在 `src/ui/index`、`src/ui/quick`、`src/ui/sticky`，跨窗口的内容处理、查找和指针手势在 `src/ui/shared`。各 HTML 中的脚本按照浏览器实际顺序加载。新增文件后需检查页面引用和构建文件清单。
+表中的测试默认位于 `tests/`。页面脚本分别在 `src/ui/index`、`src/ui/quick`、`src/ui/sticky`，跨窗口的内容处理、查找和指针手势在 `src/ui/shared`。各 HTML 中的脚本按照浏览器实际顺序加载。构建时由 `scripts/prepare-renderers.cjs` 按页面声明的顺序生成三个独立脚本，每个窗口只加载自己的脚本。开发时仍按原文件逐个加载。新增文件后需检查页面引用和构建文件清单。
 
 ## 一次编辑如何传播
 
@@ -56,7 +56,7 @@ $env:XUANNIAN_TEST_BUNDLE = Join-Path $env:XUANNIAN_BUILD_OUTPUT 'win-unpacked/r
 npm.cmd run test:bundle
 ```
 
-构建脚本禁用自动发布。校验脚本逐字节核对随包应用文件、原生助手和媒体资源，并按应用的更新逻辑校验两个 EXE。包内套件使用开发版 Electron 加载指定 ASAR，覆盖窗口和 IPC。仍需在目标系统分别检查真实安装、签名、系统权限和正式升级。
+构建脚本禁用自动发布。校验脚本从源码重新生成三个窗口脚本，逐字节核对随包应用文件、原生助手和媒体资源，并按应用的更新逻辑校验两个 EXE。包内套件使用开发版 Electron 加载指定 ASAR，覆盖窗口和 IPC。仍需在目标系统分别检查真实安装、签名、系统权限和正式升级。
 
 ```powershell
 $base = '../../dist-9.3.12/source'

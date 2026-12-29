@@ -6,6 +6,7 @@ dist-*/
 tutorial-output/
 artifacts/media-progress-*/
 
+build/renderers/
 build/mac/
 build/electron-builder.mac.generated.json
 build/media-resources/

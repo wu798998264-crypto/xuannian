@@ -73,7 +73,8 @@ const preflight = process.argv.find(arg => arg.startsWith('--preflight='))?.slic
 const custom = path.join(root, '独立存储');
 const settings = preflight === 'custom' ? { storagePath: custom } : {};
 const initial = JSON.stringify({ notes, noteProjects: [{ id: 'p', name: '收藏' }], records: [], settings, persistence: { recordsRevision: 1 } });
-const log = JSON.stringify({ version: 1, revision: 2, records });
+const twoJournals = preflight === 'two-journals';
+const log = JSON.stringify({ version: 1, revision: 2, records: twoJournals ? records.slice(1) : records });
 fs.writeFileSync(mainFile, initial);
 fs.writeFileSync(logFile, log);
 if (preflight === 'custom') {
@@ -85,12 +86,16 @@ if (preflight === 'custom') {
   fs.writeFileSync(path.join(dataDir, 'xuannian-migration-state.json'), JSON.stringify({ version: 1, files }));
   const fresh = [{ ...records[0], id: 'in-custom' }, ...records.slice(1)];
   fs.writeFileSync(path.join(custom, 'xuannian-records.json'), JSON.stringify({ revision: 3, records: fresh }));
-} else if (preflight === 'migration') {
+} else if (preflight === 'migration' || twoJournals) {
   const legacy = path.join(root, '玄念6.0.2');
   fs.mkdirSync(legacy);
   fs.writeFileSync(path.join(legacy, 'xuannian-data.json'), JSON.stringify({
     ...JSON.parse(initial), notes: [{ ...notes[0], id: 'b', content: '历史收藏' }],
+    records: twoJournals ? [{ ...records[0], id:'obsolete' }] : [],
   }));
+  if (twoJournals) {
+    fs.writeFileSync(path.join(legacy, 'xuannian-records.json'), JSON.stringify({ revision:3, records:[records[0]] }));
+  }
 } else if (preflight === 'recovery') {
   fs.writeFileSync(mainFile + '.bak', initial);
   fs.writeFileSync(mainFile, '{');
@@ -121,7 +126,7 @@ async function run() {
     if (preflight === 'custom') expected[0] = 'in-custom';
     assert.deepEqual(visible.rows, expected);
     assert.equal(fs.readFileSync(logFile, 'utf8'), log);
-    if (preflight === 'migration') {
+    if (preflight === 'migration' || twoJournals) {
       assert.deepEqual(visible.notes, ['原始收藏', '历史收藏'].sort());
       const merged = JSON.parse(fs.readFileSync(mainFile, 'utf8'));
       assert.deepEqual(merged.records.map(row => row.id), expected);
