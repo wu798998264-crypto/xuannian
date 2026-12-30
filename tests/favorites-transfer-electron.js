@@ -232,13 +232,21 @@ async function runElectron(mode, archive, profile) {
   trace('Recovered existing and imported projects and notes');
   const expectedAttachments = [[imageName, imageBytes], [fileName, binaryBytes], [fileName, otherBytes], [folderName, binaryBytes]];
   assert.equal(incoming.attachments.length, expectedAttachments.length);
+  // macOS aliases /var to /private/var. The importer canonicalizes storage
+  // before publishing files. Compare physical paths and reject escaped links.
+  const receiver = fs.realpathSync.native(profile);
+  const assertLocal = file => {
+    const relative = path.relative(receiver, fs.realpathSync.native(file));
+    assert(relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative),
+      'imported attachment must be inside the receiving profile');
+  };
   for (const [index, [name, bytes]] of expectedAttachments.entries()) {
     const attachment = incoming.attachments[index];
     assert.equal(attachment.name, name);
     assert(attachment?.path, `missing receiver-local path for ${name}`);
-    const relative = path.relative(profile, attachment.path);
-    assert(relative && !relative.startsWith('..') && !path.isAbsolute(relative), `must use receiver storage: ${attachment.path}`);
+    assertLocal(attachment.path);
     const target = name === folderName ? path.join(attachment.path, nestedName) : attachment.path;
+    if (target !== attachment.path) assertLocal(target);
     assert.deepEqual(fs.readFileSync(target), bytes, `received bytes for ${name}`);
   }
   trace('Verified receiver-local attachment bytes');
