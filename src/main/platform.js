@@ -7,6 +7,8 @@ const { attachEditableContextMenu } = require('../editable-context-menu');
 const { pathToFileURL, fileURLToPath } = require('url');
 const { readJsonWithRecoverySync } = require('../data-persistence');
 const sourceDir = path.dirname(__dirname);
+const packedResources = path.basename(path.dirname(sourceDir)) === 'app.asar'
+  ? path.dirname(path.dirname(sourceDir)) : null;
 
 const STABLE_USER_DATA_DIR_NAME = '玄念';
 
@@ -27,8 +29,7 @@ function userDataFile() {
 let taskbarIcon;
 function windowsIcon() {
   return taskbarIcon ||= require('../windows-taskbar').windowsTaskbarIcon({
-    nativeImage, source: sourceDir, resources: path.basename(path.dirname(sourceDir)) === 'app.asar'
-      ? path.dirname(path.dirname(sourceDir)) : process.resourcesPath,
+    nativeImage, source: sourceDir, resources: packedResources || process.resourcesPath,
     userData: app.getPath('userData'), executable: startupExecutablePath(),
     portable: !!process.env.PORTABLE_EXECUTABLE_FILE,
   });
@@ -53,9 +54,15 @@ function appIconPath() {
 }
 
 function trayIconImage() {
-  // Explorer draws transparent tray icons directly over the system taskbar.
-  // Keep the white mark on its own dark tile, even with mixed app/system themes.
   if (process.platform === 'win32') {
+    // Preserve the ICO path: Electron requests the exact Windows small-icon
+    // size from it. Resizing a NativeImage here would discard the hinted frames.
+    const folder = packedResources ? path.join(packedResources, 'icons') : sourceDir;
+    const file = path.join(folder, 'xuannian-tray-win.ico');
+    if (fs.existsSync(file)) {
+      const tray = nativeImage.createFromPath(file);
+      if (!tray.isEmpty()) return tray;
+    }
     const image = windowsIcon().image;
     if (image) return image;
   }

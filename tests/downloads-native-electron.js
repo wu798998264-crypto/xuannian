@@ -79,6 +79,10 @@ async function run() {
   await until(() => !win.isVisible() && !win.isMinimized(), 'tray close');
   if (process.platform === 'win32') {
     assert(trayImage && !trayImage.isEmpty(), 'missing Windows notification icon');
+    const iconFolder = root.endsWith('.asar') ? path.join(path.dirname(root), 'icons') : path.join(root, 'src');
+    const trayPath = path.join(iconFolder, 'xuannian-tray-win.ico');
+    const expected = require('electron').nativeImage.createFromPath(trayPath);
+    assert(!expected.isEmpty() && trayImage.toBitmap().equals(expected.toBitmap()), 'wrong Windows tray artwork');
     for (const width of [16, 20, 24, 28, 32, 40, 48]) {
       const pixels = trayImage.resize({ width, height: width }).toBitmap({ scaleFactor: 1 });
       let dark = 0, light = 0;

@@ -172,6 +172,10 @@ async function main() {
   if (win32) {
     const { refreshInstalledIcons, windowsTaskbarIcon, ICON_FILE }=require(path.join(root,'src/windows-taskbar'));
     const resources=root.endsWith('.asar') ? path.dirname(root) : path.join(temp,'resources');
+    const trayFolder=root.endsWith('.asar') ? path.join(resources,'icons') : path.join(root,'src');
+    const tray=runNative(iconTest,['tray',path.join(trayFolder,'xuannian-tray-win.ico'),...(out?[out]:[])]);
+    assert.equal(tray.split(/\r?\n/).length,15);
+    console.log('NATIVE_TRAY_OK',tray.split(/\r?\n/)[0]);
     const executable=process.execPath;
     const appId='app.xuannian.desktop';
     const icon=windowsTaskbarIcon({nativeImage,source:path.join(root,'src'),resources,userData:app.getPath('userData'),executable});

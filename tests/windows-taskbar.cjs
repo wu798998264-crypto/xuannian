@@ -5,6 +5,29 @@ const os = require('node:os');
 const path = require('node:path');
 const { windowsTaskbarIcon, refreshInstalledIcons, ICON_FILE } = require('../src/windows-taskbar');
 
+// A single large fallback frame would look fine in an enlarged preview but
+// lose the pixel-aligned drawing that Explorer needs at 100% and 125% DPI.
+const trayName = 'xuannian-tray-win.ico';
+const build = require('../package.json').build;
+assert(build.extraResources.some(r => r.from === 'src/' + trayName && r.to === 'icons/' + trayName));
+const tray = fs.readFileSync(path.resolve(__dirname, '../src', trayName));
+const sizes = [16, 20, 24, 28, 32, 36, 40, 44, 48, 56, 64, 80, 96, 128, 256];
+assert.equal(tray.readUInt32LE(0), 65536);
+assert.equal(tray.readUInt16LE(4), sizes.length);
+let offset = 6 + sizes.length * 16;
+for (const [i, size] of sizes.entries()) {
+  const entry = 6 + i * 16;
+  assert.equal(tray[entry] || 256, size);
+  assert.equal(tray[entry + 1] || 256, size);
+  assert.equal(tray.readUInt16LE(entry + 6), 32);
+  assert.equal(tray.readUInt32LE(entry + 12), offset);
+  assert.equal(tray.toString('hex', offset, offset + 8), '89504e470d0a1a0a');
+  assert.equal(tray.readUInt32BE(offset + 16), size);
+  assert.equal(tray.readUInt32BE(offset + 20), size);
+  offset += tray.readUInt32LE(entry + 8);
+}
+assert.equal(offset, tray.length);
+
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xuannian-icons-'));
 try {
   const source = path.join(root, 'resources/app.asar/src');
