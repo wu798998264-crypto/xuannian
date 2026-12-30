@@ -66,6 +66,15 @@ async function verify(app, version, arch) {
   const bridge = JSON.parse(response.trim());
   if (!bridge.ok || bridge.data?.version !== '1.3.4') throw Error('Packaged parser bridge could not start.');
   for (const tool of ['ffmpeg', 'ffprobe']) run(path.join(resources, 'ffmpeg', tool), ['-version']);
+  // Exercise the signed resources through Electron too. A standalone Java
+  // version string alone cannot verify the parser, its webview or playback.
+  const probe = [path.resolve(__dirname, '../tests/packaged-video-bridge.cjs')];
+  if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch') probe.push('--public-sample');
+  run(require('electron'), probe, testOptions);
+  for (const test of ['media-route.mjs', 'video-share.mjs', 'video-task-electron.cjs']) {
+    run(process.execPath, [path.resolve(__dirname, '../tests', test)], testOptions);
+  }
+  console.log('Verified native video parsing, download, playback and recovery on ' + arch);
   run('codesign', ['--verify', '--deep', '--strict', app]);
   const executable = path.join(app, 'Contents', 'MacOS', '玄念');
   const child = spawn(executable, [], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });

@@ -15,6 +15,7 @@ const vault = path.join(temp, 'vault');
 const install = path.join(temp, 'installed');
 const helper = path.join(temp, 'UpgradeTest.exe');
 const env = { ...process.env, XN_TEST_APPDATA: appData, XN_TEST_STORAGE: custom, XN_TEST_VAULT: vault };
+delete env.XUANNIAN_UPGRADE_BACKUP_DRIVE;
 const ticket = n => path.join(temp, 'ticket-' + n);
 const backup = n => path.join(vault, fs.readFileSync(ticket(n), 'utf8').split('\n')[0]);
 const run = (action, n, expect = 0, dest = install) => {
@@ -86,6 +87,27 @@ try {
   fs.writeFileSync(primary, data);
   run('prepare', 6, 1, physical);
   assert.equal(fs.readFileSync(primary, 'utf8'), data);
+  for (const [i, drive] of ['D:/arbitrary', '\\\\server\\share', '../outside', 'Q:\n'].entries()) {
+    env.XUANNIAN_UPGRADE_BACKUP_DRIVE = drive;
+    run('prepare', 7 + i, 1);
+    assert(!fs.existsSync(ticket(7 + i)));
+  }
+  env.XUANNIAN_UPGRADE_BACKUP_DRIVE = path.parse(physical).root.slice(0, 2);
+  run('prepare', 11);
+  const privateVault = fs.readdirSync(temp).find(name => /^XuanNian-LocalBackups-S-1-/.test(name));
+  assert(privateVault);
+  const saved = path.join(temp, privateVault, path.basename(backup(11)));
+  assert.equal(fs.readFileSync(path.join(saved, 'stable', 'xuannian-records.json'), 'utf8'), journal);
+  delete env.XUANNIAN_UPGRADE_BACKUP_DRIVE;
+  run('verify', 11, 1);
+  env.XUANNIAN_UPGRADE_BACKUP_DRIVE = path.parse(physical).root.slice(0, 2);
+  run('verify', 11);
+  assert(fs.existsSync(path.join(saved, 'verified.ok')));
+  fs.renameSync(path.join(temp, privateVault), path.join(temp, 'saved-vault'));
+  fs.mkdirSync(path.join(temp, privateVault));
+  run('prepare', 12, 1);
+  assert.equal(fs.readdirSync(path.join(temp, privateVault)).length, 0);
+  console.log('Verified separate private backup on relocated profile volume, ticket binding, unsafe directory and invalid drive rejection');
   console.log('Windows upgrade tests passed: nested attachments, independent journal, custom storage, junction, deduplication, repair, conflicts, invalid data, offline or overlapping storage');
 } finally {
   if (path.dirname(temp) === tempRoot && path.basename(temp).startsWith('xuannian-upgrade-')) {

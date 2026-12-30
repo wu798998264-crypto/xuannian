@@ -5,7 +5,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -35,6 +37,45 @@ internal static class XuanNianUpgrade {
     static string AppData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
     static string Vault = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XuanNian", "UpgradeBackups");
     static string Install;
+    // Opt in per installer process, never accept an arbitrary directory. A
+    // relocated profile can use its own fixed NTFS volume when C: is full.
+    static string BackupVault(string drive) {
+        if (String.IsNullOrEmpty(drive)) return Vault;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(drive, @"\A[A-Za-z]:\z"))
+            throw new InvalidDataException("Expected one drive letter");
+        var volume = new DriveInfo(drive);
+        string profile = PhysicalRoot(Path.Combine(AppData, "玄念"));
+        if (volume.DriveType != DriveType.Fixed || !Paths.Equals(volume.DriveFormat, "NTFS") ||
+            !Paths.Equals(Path.GetPathRoot(profile), volume.RootDirectory.FullName))
+            throw new IOException("Only the local profile volume is allowed");
+        var user = WindowsIdentity.GetCurrent().User;
+        string parent = volume.RootDirectory.FullName;
+#if UPGRADE_TEST
+        parent = Path.GetDirectoryName(AppData);
+#endif
+        string dir = Path.Combine(parent, "XuanNian-LocalBackups-" + user.Value);
+        if (Under(dir, profile) || Under(profile, dir) || Under(dir, Install) || Under(Install, dir))
+            throw new IOException("Backup must be independent");
+        var acl = new DirectorySecurity();
+        acl.SetOwner(user);
+        acl.SetAccessRuleProtection(true, false);
+        acl.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        Directory.CreateDirectory(dir, acl);
+        NoLink(dir);
+        var actual = Directory.GetAccessControl(dir);
+        if (!Paths.Equals(PhysicalRoot(dir), dir) || !actual.AreAccessRulesProtected ||
+            !user.Equals(actual.GetOwner(typeof(SecurityIdentifier))))
+            throw new IOException("Backup directory must be private");
+        var rules = actual.GetAccessRules(true, true, typeof(SecurityIdentifier));
+        if (rules.Count != 1) throw new IOException("Unexpected backup permissions");
+        var rule = (FileSystemAccessRule)rules[0];
+        if (!user.Equals(rule.IdentityReference) || rule.AccessControlType != AccessControlType.Allow ||
+            rule.FileSystemRights != FileSystemRights.FullControl || rule.PropagationFlags != PropagationFlags.None ||
+            rule.InheritanceFlags != (InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit))
+            throw new IOException("Unexpected backup permissions");
+        return dir;
+    }
     static string RegistryRoot() {
 #if UPGRADE_TEST
         return Environment.GetEnvironmentVariable("XN_TEST_STORAGE");
@@ -121,7 +162,7 @@ internal static class XuanNianUpgrade {
         }
         var real = PhysicalRoot(dir);
         foreach (var existing in roots.Values) if (Paths.Equals(existing, real)) return;
-        if (Under(real, Install) || Under(real, Vault)) throw new IOException("Data must be outside the installation and backup folders");
+        if (Under(real, Install) || Under(real, Vault) || Under(Vault, real)) throw new IOException("Data must be outside the installation and backup folders");
         roots.Add(key, real);
     }
     static Dictionary<string,string> UserRoots() {
@@ -169,6 +210,7 @@ internal static class XuanNianUpgrade {
         Array.Sort(previous, StringComparer.Ordinal);
         string prior = null;
         for (int i = previous.Length - 1; i >= 0; --i) {
+            NoLink(previous[i]);
             if (File.Exists(Path.Combine(previous[i], "verified.ok"))) { prior = previous[i]; break; }
         }
         string name = "checked-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff") + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
@@ -236,6 +278,7 @@ internal static class XuanNianUpgrade {
 #endif
             Install = Path.GetFullPath(args[3]);
             if (Directory.Exists(Install)) Install = PhysicalRoot(Install);
+            Vault = BackupVault(Environment.GetEnvironmentVariable("XUANNIAN_UPGRADE_BACKUP_DRIVE"));
             if (args[0] == "prepare") {
 #if !UPGRADE_TEST
                 // Never taskkill a running editor. An automatic update may take

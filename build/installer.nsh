@@ -45,7 +45,12 @@ Var XuanNianBackupStatus
   IfErrors xn_verify_failed
   StrCmp $XuanNianBackupStatus "0" xn_verify_ready
   xn_verify_failed:
-    MessageBox MB_OK|MB_ICONSTOP "升级后资料核对失败。现有文件和备份均已保留。请先检查本机备份目录 $LOCALAPPDATA\XuanNian\UpgradeBackups，暂勿继续编辑。" /SD IDOK
+    ReadEnvStr $0 "XUANNIAN_UPGRADE_BACKUP_DRIVE"
+    StrCmp $0 "" 0 +3
+    StrCpy $0 "$LOCALAPPDATA\XuanNian\UpgradeBackups"
+    Goto +2
+    StrCpy $0 "$0\XuanNian-LocalBackups-当前用户标识"
+    MessageBox MB_OK|MB_ICONSTOP "升级后资料核对失败。现有文件和备份均已保留。请先检查本机备份目录 $0，暂勿继续编辑。" /SD IDOK
     SetErrorLevel 12
     Abort
   xn_verify_ready:
