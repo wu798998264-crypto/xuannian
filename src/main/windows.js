@@ -1,11 +1,11 @@
 'use strict';
 
 const path = require('path');
-const { app, BrowserWindow, ipcMain, Menu, nativeImage, shell, Tray } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, shell, Tray } = require('electron');
 const { createApplicationWindow } = require('../application-window');
 const { FileSearchService } = require('../file-search');
 const {
-  WINDOWS_APP_ID, windowsIcon, windowsLaunchDetails, appIconPath, trayIconPath, loadAppHtml,
+  WINDOWS_APP_ID, windowsIcon, windowsLaunchDetails, appIconPath, trayIconImage, loadAppHtml,
   attachPageDiagnostics, runtimeLog,
 } = require('./platform');
 const { windowGestures, resizeBounds } = require('./window-gestures');
@@ -91,9 +91,7 @@ module.exports = function createWindows(services) {
 
   function createTray() {
     if (tray) return tray;
-    const iconPath = trayIconPath();
-    const trayImage = iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
-    tray = new Tray(trayImage.isEmpty() ? nativeImage.createEmpty() : trayImage);
+    tray = new Tray(trayIconImage());
     tray.setToolTip(`玄念${app.getVersion()}`);
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: `打开玄念${app.getVersion()}`, click: showMainWindow },

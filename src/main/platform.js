@@ -52,12 +52,21 @@ function appIconPath() {
   return fs.existsSync(png) ? png : undefined;
 }
 
-function trayIconPath() {
-  const ico = path.join(sourceDir, 'xuannian-tray.ico');
-  if (fs.existsSync(ico)) return ico;
-  const png = path.join(sourceDir, 'xuannian-tray.png');
-  if (fs.existsSync(png)) return png;
-  return appIconPath();
+function trayIconImage() {
+  // Explorer draws transparent tray icons directly over the system taskbar.
+  // Keep the white mark on its own dark tile, even with mixed app/system themes.
+  if (process.platform === 'win32') {
+    const image = windowsIcon().image;
+    if (image) return image;
+  }
+  for (const name of ['xuannian-tray.ico', 'xuannian-tray.png']) {
+    const file = path.join(sourceDir, name);
+    if (!fs.existsSync(file)) continue;
+    const image = nativeImage.createFromPath(file);
+    if (!image.isEmpty()) return image;
+  }
+  const fallback = appIconPath();
+  return fallback ? nativeImage.createFromPath(fallback) : nativeImage.createEmpty();
 }
 
 function startupExecutablePath() {
@@ -286,7 +295,7 @@ function trimMapSize(map, limit) {
 
 module.exports = {
   configureStableUserDataPath, WINDOWS_APP_ID, userDataFile, windowsIcon,
-  windowsLaunchDetails, appIconPath, trayIconPath, loginPreferenceFile, readOpenAtLogin,
+  windowsLaunchDetails, appIconPath, trayIconImage, loginPreferenceFile, readOpenAtLogin,
   applyOpenAtLogin, loadAppHtml, attachPageDiagnostics, clipboardHelperPath, runtimeLog, flushExitLog,
   normalizeExistingFilePaths, sleep, readDataJson, isImageFile,
   attachmentKindFromPath, filePreviewUrl, parseFileUrl, trimMapSize,

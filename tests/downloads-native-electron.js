@@ -57,6 +57,13 @@ child.spawn = (binary, args, ...rest) => {
   return stub;
 };
 app.whenReady().then(() => session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_, done) => done({ cancel: true })));
+// Observe the image used to create the real tray, independently of the window icon.
+let trayImage;
+if (process.platform === 'win32') {
+  const platform = require(path.join(root, 'src/main/platform'));
+  const load = platform.trayIconImage;
+  platform.trayIconImage = () => (trayImage = load());
+}
 require(path.join(root, 'src/main'));
 async function run() {
   await app.whenReady();
@@ -70,6 +77,21 @@ async function run() {
   await until(() => win.isVisible() && !win.isMinimized(), 'restore');
   await evaluate("document.querySelector('#windowCloseBtn').click()");
   await until(() => !win.isVisible() && !win.isMinimized(), 'tray close');
+  if (process.platform === 'win32') {
+    assert(trayImage && !trayImage.isEmpty(), 'missing Windows notification icon');
+    for (const width of [16, 20, 24, 28, 32, 40, 48]) {
+      const pixels = trayImage.resize({ width, height: width }).toBitmap({ scaleFactor: 1 });
+      let dark = 0, light = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i + 3] < 144) continue;
+        if (Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) < 105) dark++;
+        if (Math.min(pixels[i], pixels[i + 1], pixels[i + 2]) > 165) light++;
+      }
+      assert(dark > pixels.length / 4 * .28 && light > pixels.length / 4 * .06,
+        'tray icon must keep dark and light details at ' + width + 'px');
+    }
+    console.log('TRAY_CONTRAST_OK 16-48px');
+  }
   app.emit('second-instance', {}, [], dir);
   await until(() => win.isVisible() && !win.isMinimized(), 'tray reopen');
   const list = await evaluate(`(async()=>{
