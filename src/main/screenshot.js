@@ -4,11 +4,29 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const {
-  app, BrowserWindow, ipcMain, clipboard, desktopCapturer, screen,
+  app, BrowserWindow, ipcMain, clipboard, desktopCapturer, nativeImage, screen,
 } = require('electron');
 const { execFile } = require('child_process');
 const { loadAppHtml, filePreviewUrl, runtimeLog } = require('./platform');
+const { quickWindowPlatformOptions, configureQuickWindowPlatform, showQuickWindowPlatform } = require('../quick-window-policy');
 const sourceDir = path.dirname(__dirname);
+
+// A NativeImage can use logical points for getSize/crop even when its only
+// representation is a Retina bitmap. Use one physical pixel space throughout.
+function captureFrame(image) {
+  const scaleFactor = Math.max(...image.getScaleFactors());
+  const size = image.getSize(scaleFactor);
+  if (!size.width || !size.height) throw Error('Empty screen frame');
+  // Avoid a large raw IPC message on 6K/8K screens. PNG also preserves odd
+  // physical dimensions that cannot be reconstructed from logical points.
+  if (scaleFactor !== 1 || size.width * size.height > 16 * 1024 * 1024) {
+    const png = image.toPNG({ scaleFactor });
+    if (scaleFactor !== 1) image = nativeImage.createFromBuffer(png);
+    if (image.isEmpty()) throw Error('Invalid display image');
+    return { image, size: image.getSize(), pixels: { png } };
+  }
+  return { image, size, pixels: { bitmap: image.toBitmap() } };
+}
 
 function clipRectangle({ x, y, width, height }, size) {
   if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
@@ -49,16 +67,17 @@ module.exports = function createCapture(services) {
       .catch(() => {}).finally(() => { warmup = null; });
   }
 
-  async function getScreenCapture(primary) {
-    const width = Math.round(primary.bounds.width * (primary.scaleFactor || 1));
-    const height = Math.round(primary.bounds.height * (primary.scaleFactor || 1));
+  async function getScreenCapture(display) {
+    const width = Math.round(display.bounds.width * display.scaleFactor);
+    const height = Math.round(display.bounds.height * display.scaleFactor);
     const sources = await desktopCapturer.getSources({
       types: ['screen'],
       thumbnailSize: { width, height },
     });
-    const source = sources.find((item) => String(item.display_id ?? '') === String(primary.id)) || sources[0];
-    if (!source || source.thumbnail.isEmpty()) return null;
-    return source.thumbnail;
+    const source = sources.find(item => String(item.display_id) === String(display.id)) ||
+      (sources.length === 1 && !sources[0].display_id && screen.getAllDisplays().length === 1 ? sources[0] : null);
+    if (!source?.thumbnail || source.thumbnail.isEmpty()) return null;
+    return captureFrame(source.thumbnail);
   }
 
   function createOrdinaryStickyFromScreenshot(result, imageDigest = '') {
@@ -96,13 +115,14 @@ module.exports = function createCapture(services) {
     let previousOpacity;
     let focused = false;
     try {
+      const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
       if (target && !target.isDestroyed() && target.isVisible()) {
         previousOpacity = target.getOpacity?.() ?? 1;
         focused = !!target.isFocused?.();
         target.setOpacity(0);
         await new Promise(resolve => setTimeout(resolve, 28));
       }
-      const selected = await captureScreenSelection();
+      const selected = await captureScreenSelection(display);
       if (!selected) return null;
       const { image, png, result } = selected;
       const imageHash = png ? services.clipboard.imageHashFromBuffer(png) : '';
@@ -132,23 +152,24 @@ module.exports = function createCapture(services) {
     }
   }
 
-  function captureScreenSelection() {
-    const display = screen.getPrimaryDisplay();
+  function captureScreenSelection(display) {
     const { bounds } = display;
     const win = new BrowserWindow({
-      x: bounds.x,
-      y: bounds.y,
-      width: bounds.width,
-      height: bounds.height,
+      ...quickWindowPlatformOptions(),
+      ...bounds,
       show: false,
       frame: false,
+      thickFrame: false,
+      roundedCorners: false,
+      useContentSize: true,
+      enableLargerThanScreen: true,
       resizable: false,
       movable: false,
       alwaysOnTop: true,
       fullscreenable: false,
       skipTaskbar: true,
-      transparent: false,
-      backgroundColor: '#101010',
+      transparent: true,
+      backgroundColor: '#00000000',
       hasShadow: false,
       paintWhenInitiallyHidden: true,
       webPreferences: {
@@ -156,16 +177,23 @@ module.exports = function createCapture(services) {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        partition: 'screenshot-selector',
         backgroundThrottling: false,
       },
     });
     return new Promise(resolve => {
       // Only startup is bounded. Once visible, the user has unlimited time.
       const timer = setTimeout(() => finish(null), 15000);
+      const displayChanged = (_event, changed, metrics) => {
+        if (changed.id === display.id && (!metrics || metrics.some(key =>
+          ['bounds', 'rotation', 'scaleFactor'].includes(key)))) finish(null);
+      };
       const finish = value => {
         if (selection?.win !== win) return;
         selection = null;
         clearTimeout(timer);
+        screen.removeListener('display-removed', displayChanged);
+        screen.removeListener('display-metrics-changed', displayChanged);
         resolve(value);
         if (!win.isDestroyed()) win.destroy();
       };
@@ -175,23 +203,25 @@ module.exports = function createCapture(services) {
       };
       selection = { win, timer, finish, fail };
       try {
+        screen.on('display-removed', displayChanged);
+        screen.on('display-metrics-changed', displayChanged);
+        configureQuickWindowPlatform(win);
+        win.setAlwaysOnTop(true, 'screen-saver');
         win.setMenuBarVisibility(false);
+        // The constructor can clamp even a frameless window to the work area.
+        // Restore the complete display, including the menu bar and taskbar.
+        win.setBounds(bounds, false);
         win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        win.webContents.on('will-navigate', event => event.preventDefault());
         win.once('closed', () => finish(null));
         win.webContents.once('render-process-gone', () => finish(null));
         Promise.all([getScreenCapture(display), loadAppHtml(win, 'screenshot-select.html')])
-          .then(([image, loaded]) => {
+          .then(([frame, loaded]) => {
             if (selection?.win !== win) return;
-            if (loaded === false || !image || win.isDestroyed() || win.webContents.isDestroyed()) return finish(null);
-            const size = image.getSize();
-            const scale = Math.min(1, 1024 / size.width, 640 / size.height);
-            const preview = scale === 1 ? image : image.resize({
-              width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)), quality: 'good',
-            });
+            if (loaded === false || !frame || win.isDestroyed() || win.webContents.isDestroyed()) return finish(null);
+            const { image, size, pixels } = frame;
             Object.assign(selection, { image, size });
-            win.webContents.send('screenshot-selector:init', {
-              ...size, dataUrl: 'data:image/jpeg;base64,' + preview.toJPEG(48).toString('base64'),
-            });
+            win.webContents.send('screenshot-selector:init', { ...size, ...pixels });
           }).catch(fail);
       } catch (error) { fail(error); }
     });
@@ -205,8 +235,7 @@ module.exports = function createCapture(services) {
     if (!ownsSelection(event) || !selection.image) return false;
     const { win, timer, fail } = selection;
     try {
-      win.show();
-      win.focus();
+      showQuickWindowPlatform(win);
       clearTimeout(timer);
       return true;
     } catch (error) { fail(error); return false; }

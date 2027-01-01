@@ -6,14 +6,13 @@
   <title>截图</title>
   <style>
     *{box-sizing:border-box}
-    html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#101010;cursor:crosshair;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",Arial,sans-serif}
-    #shot{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;user-select:none;-webkit-user-drag:none;opacity:0}
-    body.ready #shot{opacity:1}
-    #mask{position:absolute;inset:0;background:rgba(0,0,0,.24);z-index:1}
-    #selection{position:absolute;display:none;border:2px solid #fff;box-shadow:0 0 0 9999px rgba(0,0,0,.34),0 0 0 1px rgba(0,0,0,.35) inset;background:rgba(255,255,255,.05);z-index:2;cursor:move}
-    .handle{position:absolute;width:12px;height:12px;border:2px solid #fff;background:#1e88ff;border-radius:999px}
-    .handle.nw{left:-7px;top:-7px;cursor:nwse-resize}.handle.ne{right:-7px;top:-7px;cursor:nesw-resize}
-    .handle.sw{left:-7px;bottom:-7px;cursor:nesw-resize}.handle.se{right:-7px;bottom:-7px;cursor:nwse-resize}
+    html,body{width:100%;height:100%;margin:0;overflow:hidden;background:transparent;cursor:crosshair;user-select:none;touch-action:none;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",Arial,sans-serif}
+    #shot{position:absolute;left:0;top:0;pointer-events:none}
+    #mask{position:absolute;inset:0;z-index:1}
+    #selection{position:absolute;display:none;outline:2px solid #298cff;box-shadow:0 0 0 200vmax rgba(0,0,0,.36);z-index:2;cursor:move}
+    .handle{position:absolute;width:10px;height:10px;border:1.5px solid #fff;background:#1e88ff;border-radius:50%}
+    .handle.nw{left:-5px;top:-5px;cursor:nwse-resize}.handle.ne{right:-5px;top:-5px;cursor:nesw-resize}
+    .handle.sw{left:-5px;bottom:-5px;cursor:nesw-resize}.handle.se{right:-5px;bottom:-5px;cursor:nwse-resize}
     #hint{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);padding:9px 14px;border-radius:999px;background:rgba(18,18,18,.82);color:#fff;font-size:13px;letter-spacing:0;pointer-events:none;z-index:4}
     #toolbar{position:absolute;display:none;gap:8px;padding:6px;border-radius:12px;background:rgba(26,26,26,.92);box-shadow:0 12px 34px rgba(0,0,0,.32);z-index:3}
     button{width:34px;height:34px;border:0;border-radius:9px;padding:0;display:grid;place-items:center;font-weight:800;cursor:pointer}
@@ -22,7 +21,7 @@
   </style>
 </head>
 <body>
-  <img id="shot" alt="" />
+  <canvas id="shot"></canvas>
   <div id="mask"></div>
   <div id="selection"><span class="handle nw" data-handle="nw"></span><span class="handle ne" data-handle="ne"></span><span class="handle sw" data-handle="sw"></span><span class="handle se" data-handle="se"></span></div>
   <div id="toolbar">
@@ -30,151 +29,148 @@
     <button class="cancel" id="cancelBtn" title="取消"><svg viewBox="0 0 24 24"><path d="M6 6l12 12"></path><path d="M18 6 6 18"></path></svg></button>
     <button class="ok" id="okBtn" title="完成"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"></path></svg></button>
   </div>
-  <div id="hint">拖拽选择截图区域，Enter 完成，Esc 取消</div>
+  <div id="hint">拖动框选　Enter 完成　Esc 取消</div>
   <script>
+    'use strict';
     const api = window.nativeAPI;
     const shot = document.getElementById('shot');
     const selection = document.getElementById('selection');
     const toolbar = document.getElementById('toolbar');
-    let natural = { width: 1, height: 1 };
-    let imageRect = { left: 0, top: 0, width: 1, height: 1 };
-    let selectionRect = null;
-    let mode = null;
-    let origin = null;
-    let dragOffset = null;
-    let resizeAnchor = null;
-    let finishing = false;
-    let readySent = false;
+    const hint = document.getElementById('hint');
+    let sx = 1, sy = 1;
+    let rect = null, drag = null, finishing = false;
+    const clamp = (n, max) => Math.max(0, Math.min(n, max));
+    const px = value => value + 'px';
 
-    function notifyReady(){
-      if(readySent) return;
-      readySent = true;
-      document.body.classList.add('ready');
-      requestAnimationFrame(() => api.screenshotSelectorReady?.());
+    // Rectangles stay in source pixels. Scale only the overlay controls, never
+    // the saved crop. A fractional DIP can round the viewport by one pixel.
+    function layout(){
+      const dpr = devicePixelRatio;
+      function scale(pixels, viewport){
+        return Math.abs(pixels - viewport * dpr) <= Math.ceil(dpr) ? dpr : pixels / viewport;
+      }
+      sx = scale(shot.width, innerWidth);
+      sy = scale(shot.height, innerHeight);
+      shot.style.width = px(shot.width / sx);
+      shot.style.height = px(shot.height / sy);
+      render();
     }
-    function updateImageRect(){
-      imageRect = { left: 0, top: 0, width: innerWidth, height: innerHeight };
-    }
-    function clampPoint(event){
-      updateImageRect();
+    function point(event){
       return {
-        x: Math.max(imageRect.left, Math.min(event.clientX, imageRect.left + imageRect.width)),
-        y: Math.max(imageRect.top, Math.min(event.clientY, imageRect.top + imageRect.height)),
+        x: event.clientX >= innerWidth - 1 ? shot.width : clamp(Math.round(event.clientX * sx), shot.width),
+        y: event.clientY >= innerHeight - 1 ? shot.height : clamp(Math.round(event.clientY * sy), shot.height),
       };
     }
-    function normalizeRect(a, b){
-      const left = Math.min(a.x, b.x);
-      const top = Math.min(a.y, b.y);
-      return { left, top, width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) };
+    function valid(){
+      return rect && rect.width >= 2 && rect.height >= 2;
     }
-    function clampRect(rect){
-      updateImageRect();
-      const width = Math.min(rect.width, imageRect.width);
-      const height = Math.min(rect.height, imageRect.height);
-      const left = Math.max(imageRect.left, Math.min(rect.left, imageRect.left + imageRect.width - width));
-      const top = Math.max(imageRect.top, Math.min(rect.top, imageRect.top + imageRect.height - height));
-      return { left, top, width, height };
+    function render(){
+      const visible = valid();
+      hint.hidden = !!drag || !!visible;
+      selection.style.display = visible ? 'block' : 'none';
+      toolbar.style.display = visible && !drag ? 'flex' : 'none';
+      if(!visible) return;
+      const left = rect.x / sx, top = rect.y / sy;
+      const width = rect.width / sx, height = rect.height / sy;
+      Object.assign(selection.style,{left:px(left),top:px(top),width:px(width),height:px(height)});
+      if(drag) return;
+      const tw = toolbar.offsetWidth, th = toolbar.offsetHeight;
+      const below = top + height + 10, above = top - th - 10;
+      const y = below + th + 8 <= innerHeight ? below : above >= 8 ? above : innerHeight - th - 8;
+      toolbar.style.left = px(Math.max(8, Math.min(left + width - tw,innerWidth - tw - 8)));
+      toolbar.style.top = px(Math.max(8,y));
     }
-    function renderSelection(){
-      if(!selectionRect) return;
-      const { left, top, width, height } = selectionRect;
-      selection.style.display = width > 2 && height > 2 ? 'block' : 'none';
-      selection.style.left = `${left}px`;
-      selection.style.top = `${top}px`;
-      selection.style.width = `${width}px`;
-      selection.style.height = `${height}px`;
-      toolbar.style.display = width > 10 && height > 10 ? 'flex' : 'none';
-      const toolbarWidth = toolbar.offsetWidth || 130;
-      toolbar.style.left = `${Math.max(8, Math.min(left + width - toolbarWidth, innerWidth - toolbarWidth - 8))}px`;
-      toolbar.style.top = `${Math.max(8, Math.min(top + height + 8, innerHeight - 48))}px`;
-    }
-    function selectedRect(){
-      if(!selectionRect) return null;
-      updateImageRect();
-      const { left, top, width, height } = selectionRect;
-      if(width < 8 || height < 8) return null;
-      const sx = natural.width / imageRect.width;
-      const sy = natural.height / imageRect.height;
-      return {
-        x: (left - imageRect.left) * sx,
-        y: (top - imageRect.top) * sy,
-        width: width * sx,
-        height: height * sy,
-      };
-    }
-    async function done(options = {}){
-      if(finishing) return;
-      const rect = selectedRect();
-      if(rect){
-        finishing = true;
-        await api.finishScreenshotSelection({...rect, ...options});
-      }
-    }
-    async function cancel(){
-      await api.finishScreenshotSelection({ canceled: true });
+    function finish(cancel = false, pin = false){
+      if(finishing || (!cancel && !valid())) return;
+      finishing = true;
+      return api.finishScreenshotSelection(cancel ? { canceled: true } : { ...rect, pin });
     }
 
-    api.onScreenshotSelectorInit(({ dataUrl, width, height }) => {
-      natural = { width, height };
-      shot.onload = notifyReady;
-      shot.onerror = notifyReady;
-      shot.src = dataUrl;
-      updateImageRect();
-      setTimeout(notifyReady, 350);
+    api.onScreenshotSelectorInit(async ({ bitmap, png, width, height }) => {
+      try {
+        shot.width = width;
+        shot.height = height;
+        const ctx = shot.getContext('2d', { alpha:false });
+        if(bitmap){
+          // NativeImage supplies BGRA on Windows and macOS. The IPC copy
+          // belongs to this renderer, so swap channels in place just once.
+          if(bitmap.byteLength !== width * height * 4) throw Error('Invalid screen buffer');
+          const rgba = new Uint8ClampedArray(bitmap.buffer, bitmap.byteOffset, bitmap.byteLength);
+          for(let i = 0; i < rgba.length; i += 4){
+            const blue = rgba[i];
+            rgba[i] = rgba[i + 2];
+            rgba[i + 2] = blue;
+          }
+          ctx.putImageData(new ImageData(rgba, width, height), 0, 0);
+        }else{
+          const frame = await createImageBitmap(new Blob([png],{ type:'image/png' }));
+          try {
+            if(frame.width !== width || frame.height !== height) throw Error('Invalid screen dimensions');
+            ctx.drawImage(frame, 0, 0);
+          }finally{ frame.close(); }
+        }
+        layout();
+        // Give the compositor a complete frame before exposing the window.
+        requestAnimationFrame(() => requestAnimationFrame(() => api.screenshotSelectorReady()));
+      }catch{ finish(true); }
     });
-    addEventListener('resize', () => { updateImageRect(); renderSelection(); });
-    addEventListener('mousedown', event => {
-      if(event.target.closest('button')) return;
-      const point = clampPoint(event);
-      const handle = event.target.closest('[data-handle]');
-      if(handle && selectionRect){
-        mode = 'resize';
-        const h = handle.dataset.handle;
-        resizeAnchor = {
-          x: h.includes('e') ? selectionRect.left : selectionRect.left + selectionRect.width,
-          y: h.includes('s') ? selectionRect.top : selectionRect.top + selectionRect.height,
-        };
-        return;
+    addEventListener('resize', layout);
+    addEventListener('pointerdown', event => {
+      if(event.button !== 0 || drag || finishing || event.target.closest('#toolbar')) return;
+      const start = point(event);
+      const handle = event.target.closest('[data-handle]')?.dataset.handle;
+      if(handle && rect){
+        drag = { anchor: {
+          x: handle.includes('e') ? rect.x : rect.x + rect.width,
+          y: handle.includes('s') ? rect.y : rect.y + rect.height,
+        }};
+      }else if(event.target === selection && rect){
+        drag = { dx:start.x - rect.x, dy:start.y - rect.y };
+      }else{
+        drag = { anchor:start };
+        rect = null;
       }
-      if(event.target === selection && selectionRect){
-        mode = 'move';
-        dragOffset = { x: point.x - selectionRect.left, y: point.y - selectionRect.top };
-        return;
+      drag.id = event.pointerId;
+      // Keep the double click on the selection, even after a captured drag.
+      event.target.setPointerCapture(event.pointerId);
+      render();
+    });
+    function move(event){
+      if(!drag || drag.id !== event.pointerId) return;
+      const p = point(event), a = drag.anchor;
+      if(a){
+        rect = { x: Math.min(a.x, p.x), y: Math.min(a.y, p.y),
+          width: Math.abs(a.x - p.x), height: Math.abs(a.y - p.y) };
+      }else{
+        rect.x = clamp(p.x - drag.dx, shot.width - rect.width);
+        rect.y = clamp(p.y - drag.dy, shot.height - rect.height);
       }
-      mode = 'draw';
-      origin = point;
-      selectionRect = { left: point.x, top: point.y, width: 0, height: 0 };
-      renderSelection();
+      render();
+    }
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', event => {
+      if(!drag || drag.id !== event.pointerId) return;
+      move(event);
+      drag = null;
+      render();
     });
-    addEventListener('mousemove', event => {
-      if(!mode) return;
-      const point = clampPoint(event);
-      if(mode === 'draw'){
-        selectionRect = normalizeRect(origin, point);
-      }else if(mode === 'move' && selectionRect){
-        selectionRect = clampRect({ ...selectionRect, left: point.x - dragOffset.x, top: point.y - dragOffset.y });
-      }else if(mode === 'resize' && resizeAnchor){
-        selectionRect = normalizeRect(resizeAnchor, point);
-      }
-      renderSelection();
+    addEventListener('lostpointercapture', event => {
+      if(drag?.id === event.pointerId){ drag = null; render(); }
     });
-    addEventListener('mouseup', event => {
-      if(event.target.closest('button')) return;
-      if(selectionRect) selectionRect = clampRect(selectionRect);
-      mode = null;
-      origin = null;
-      dragOffset = null;
-      resizeAnchor = null;
-      renderSelection();
-    });
-    addEventListener('dblclick', done);
+    addEventListener('contextmenu', event => { event.preventDefault(); finish(true); });
+    selection.addEventListener('dblclick', () => finish());
     addEventListener('keydown', event => {
-      if(event.key === 'Escape') cancel();
-      if(event.key === 'Enter') done();
+      if(event.key === 'Escape') finish(true);
+      else if(event.key === 'Enter') finish();
+      else if((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a' && !drag){
+        event.preventDefault();
+        rect = { x:0, y:0, width:shot.width, height:shot.height };
+        render();
+      }
     });
-    document.getElementById('okBtn').onclick = () => done();
-    document.getElementById('pinBtn').onclick = () => done({ pin: true });
-    document.getElementById('cancelBtn').onclick = cancel;
+    document.getElementById('okBtn').onclick = () => finish();
+    document.getElementById('pinBtn').onclick = () => finish(false, true);
+    document.getElementById('cancelBtn').onclick = () => finish(true);
   </script>
 </body>
 </html>

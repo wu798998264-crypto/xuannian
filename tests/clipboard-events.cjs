@@ -40,6 +40,12 @@ async function verify(root) {
   };
   const create = load('clipboard', {
     'child_process': child,
+    // Simulate two same-size writes within one filesystem timestamp tick.
+    fs: { ...fs, statSync(file, options) {
+      const stat = fs.statSync(file, options);
+      if (options?.bigint && stat && file.endsWith('.png')) stat.mtimeNs = stat.ctimeNs = 1n;
+      return stat;
+    } },
     electron: {
       clipboard, app: { getPath: () => root }, nativeImage: { createFromDataURL: image,createFromPath(file){decodes++;return image(fs.readFileSync(file));} },
       ipcMain: { on() {}, handle: (key, fn) => events.set(key, fn) },

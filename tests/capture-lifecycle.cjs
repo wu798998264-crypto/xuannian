@@ -6,26 +6,38 @@ const loadService = require('./load-service.cjs');
 const handlers = new Map();
 const events = new EventEmitter();
 const invoke = (name, sender, rect) => handlers.get('screenshot-selector:' + name)({ sender }, rect);
-let selected, failLoad, failWrite, captures = 0, saved = 0, cropped;
+let selected, failLoad, failWrite, captures = 0, saved = 0, cropped, sources;
+const display = { id: 42, scaleFactor: 1.25, bounds: { x: -512, y: -24, width: 512, height: 384 } };
+const screen = Object.assign(new EventEmitter(), {
+  getCursorScreenPoint: () => ({ x: -42, y: 100 }),
+  getDisplayNearestPoint(point) { assert.deepEqual(point, { x: -42, y: 100 }); return display; },
+  getAllDisplays: () => [display, { id: 1 }],
+});
+const bitmap = Buffer.alloc(640 * 480 * 4, 127);
 const fakeImage = {
   isEmpty: () => false, getSize: () => ({ width: 640, height: 480 }),
-  toJPEG: () => Buffer.from('preview'), toPNG: () => Buffer.from('test'),
+  getScaleFactors: () => [1], toBitmap: () => bitmap, toPNG: () => Buffer.from('test'),
   crop(rect) { cropped = rect; return this; },
 };
 class Selector extends EventEmitter {
-  constructor() {
+  constructor(options) {
     super();
+    this.options = options;
     this.webContents = Object.assign(new EventEmitter(), {
       setWindowOpenHandler() {}, isDestroyed: () => !!this.destroyed,
-      send: name => events.emit(name, this.webContents),
+      send: (name, frame) => events.emit(name, this.webContents, frame), focus() {},
     });
     selected = this;
   }
   setMenuBarVisibility() {}
+  setAlwaysOnTop(flag, level) { assert(flag && level === 'screen-saver'); }
+  setBounds(bounds) { this.bounds = bounds; }
+  setVisibleOnAllWorkspaces() {}
   isDestroyed() { return !!this.destroyed; }
   destroy() { this.destroyed = true; this.emit('closed'); }
   focus() {}
   show() { this.shown = true; }
+  showInactive() { this.show(); }
 }
 const services = {
   windows: {}, clipboard: {
@@ -38,11 +50,12 @@ const capture = loadService('screenshot', {
     BrowserWindow: Selector, app: { getPath: () => 'fake' },
     ipcMain: { handle(name, fn) { assert(!handlers.has(name)); handlers.set(name, fn); } },
     clipboard: { writeImage: image => assert.equal(image, fakeImage) },
-    screen: { getPrimaryDisplay: () => ({ id: 42, bounds: { width: 640, height: 480 } }) },
+    screen,
     desktopCapturer: { async getSources({ thumbnailSize }) {
       if (!thumbnailSize.width) return [];
+      assert.deepEqual(thumbnailSize, {width:640, height:480});
       captures++;
-      return [{ display_id: 42, thumbnail: fakeImage }];
+      return sources || [{ display_id:'1', thumbnail:null }, { display_id: '42', thumbnail: fakeImage }];
     } },
   },
   fs: { mkdirSync() {}, writeFileSync() { if (failWrite) throw Error('Full'); } },
@@ -63,7 +76,15 @@ async function select(action, opacity = 0.4, focused = true) {
   const pending = capture({ hideWindow: true }, owner);
   assert.equal(restored, 0);
   assert.equal(await capture(), null);
-  const [sender] = await ready;
+  const [sender, frame] = await ready;
+  assert.equal(selected.options.thickFrame, false);
+  assert.equal(selected.options.useContentSize, true);
+  assert.equal(selected.options.transparent, true);
+  assert.deepEqual(selected.bounds, display.bounds);
+  assert.deepEqual(Object.keys(frame).sort(), ['bitmap','height','width']);
+  assert.equal(frame.bitmap, bitmap);
+  assert.equal(frame.width,640);
+  assert.equal(frame.height,480);
   assert.equal(invoke('ready', {}), false);
   assert.equal(invoke('done', {}, { canceled: true }), null);
   assert(!selected.isDestroyed());
@@ -71,6 +92,8 @@ async function select(action, opacity = 0.4, focused = true) {
   action(sender);
   const result = await pending;
   assert(selected.isDestroyed());
+  assert.equal(screen.listenerCount('display-removed'), 0);
+  assert.equal(screen.listenerCount('display-metrics-changed'), 0);
   assert.equal(restored, opacity);
   assert.equal(refocused, Number(focused));
   assert.equal(invoke('ready', sender), false);
@@ -89,6 +112,20 @@ const deadline = setTimeout(() => { console.error('Selector did not settle'); pr
   }
   assert.equal(await select(sender => sender.emit('render-process-gone')), null);
   assert.equal(await select(() => selected.destroy()), null);
+  assert.equal(await select(() => {
+    screen.emit('display-removed', {}, {id:1});
+    screen.emit('display-metrics-changed', {}, display, ['workArea']);
+    assert(!selected.isDestroyed());
+    screen.emit('display-metrics-changed', {}, display, ['scaleFactor']);
+  }), null);
+  assert.equal(await select(() => screen.emit('display-removed', {}, display)), null);
+  sources = [{display_id: '1', thumbnail:fakeImage}];
+  assert.equal(await capture(), null, 'do not silently pick a different display');
+  sources = [{display_id: '', thumbnail:fakeImage}];
+  assert.equal(await capture(), null, 'do not guess an unidentified monitor');
+  screen.getAllDisplays = () => [display];
+  assert.equal(await select(sender => invoke('done', sender, {canceled:true})), null);
+  sources = undefined;
   failLoad = true;
   assert.equal(await capture(), null);
   failLoad = 'both';

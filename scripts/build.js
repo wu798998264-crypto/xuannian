@@ -64,11 +64,9 @@ if (skipHelperBuild && missingHelpers.length) {
   throw new Error(`Native helper is required but missing: ${missingHelpers.map(({ output }) => output).join(', ')}`);
 }
 
-const helpersToBuild = skipHelperBuild
-  ? []
-  : nativeHelpers.filter(({ source, output }) => (
-      !fs.existsSync(output) || fs.statSync(source).mtimeMs > fs.statSync(output).mtimeMs
-    ));
+// A git archive can give the previous executable, the new ICO and C# source
+// the exact same timestamp. Never ship yesterday's embedded icon for that reason.
+const helpersToBuild = skipHelperBuild ? [] : nativeHelpers;
 
 if (helpersToBuild.length) {
   const csc = frameworkRoots.find((file) => fs.existsSync(file));

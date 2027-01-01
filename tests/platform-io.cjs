@@ -39,11 +39,15 @@ async function check() {
   assert.deepEqual(fs.readdirSync(path.dirname(cached)),[name]);
   fs.writeFileSync(logfile,'x'.repeat(1024*1024+1));
   for(let i=0;i<300;i++)platform.runtimeLog('entry '+i);
-  for(let i=0;i<60;i++){
-    await new Promise(r=>setTimeout(r,10));
-    if(fs.existsSync(logfile)&&fs.statSync(logfile).size<65536)break;
+  // Rotation can create a new, empty file before the async append completes.
+  let log = '';
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r,10));
+    if (fs.statSync(logfile,{throwIfNoEntry:false})?.size < 65536) {
+      log = fs.readFileSync(logfile,'utf8');
+      if (log.endsWith('entry 299\n')) break;
+    }
   }
-  const log=fs.readFileSync(logfile,'utf8');
   assert.equal((log.match(/entry /g)||[]).length,300);
   assert(log.includes('entry 299\n'));
   assert(fs.existsSync(path.join(profile,'xuannian-runtime.old.log')));

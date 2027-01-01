@@ -406,7 +406,12 @@ module.exports = function createClipboard(services) {
     if (!file) return '';
     try {
       const stat = fs.statSync(file, {bigint:true,throwIfNoEntry:false});
-      return stat?.isFile() ? [stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':') : '';
+      if (!stat?.isFile()) return '';
+      // A small image or cached copy can be replaced within one Windows clock
+      // tick without changing its size. Include its bytes in the cache key.
+      const id = [stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs];
+      if (stat.size <= 64n * 1024n) id.push(imageHashFromBuffer(fs.readFileSync(file)));
+      return id.join(':');
     } catch { return ''; }
   }
 

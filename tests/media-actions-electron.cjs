@@ -182,6 +182,9 @@ async function main() {
     assert(icon.image && !icon.image.isEmpty() && fs.existsSync(icon.resource));
     assert(!icon.resource.includes('app.asar'));
     if (root.endsWith('.asar')) assert.equal(icon.resource,path.join(resources,'icons',ICON_FILE));
+    const taskbar=runNative(iconTest,['taskbar',icon.resource,...(out?[out]:[])]);
+    assert.equal(taskbar.split(/\r?\n/).length,15);
+    console.log('NATIVE_TASKBAR_OK',taskbar.split(/\r?\n/)[0]);
     const link=path.join(temp,'test-launcher.lnk');
     assert(shell.writeShortcutLink(link,'create',{target:executable,icon:executable,iconIndex:0,
       args:'--test-only',appUserModelId:appId,description:'Isolated shortcut'}));

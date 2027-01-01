@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const ICON_FILE = 'xuannian-taskbar-v2.ico';
+const ICON_FILE = 'xuannian-taskbar-v3.ico';
 
 // Explorer cannot follow Electron's virtual app.asar paths. Portable launchers
 // also delete the temporary resources directory when they exit.
@@ -46,12 +46,14 @@ function windowsTaskbarIcon({ nativeImage, source, resources, userData, executab
 function refreshInstalledIcons({ shell, links, executable, appId, resource }) {
   const same = (left, right) => !!left && path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase();
   if (!resource || same(resource, executable) || !fs.existsSync(resource)) return;
+  const previous = path.join(path.dirname(resource), 'xuannian-taskbar-v2.ico');
   for (const link of links) {
     try {
       if (!fs.existsSync(link)) continue;
       const details = shell.readShortcutLink(link);
       if (details.appUserModelId !== appId || !same(details.target, executable)) continue;
-      if (details.icon && !same(details.icon, executable) && fs.existsSync(details.icon)) continue;
+      if (same(details.icon, resource) && !details.iconIndex) continue;
+      if (details.icon && !same(details.icon, executable) && !same(details.icon, previous) && fs.existsSync(details.icon)) continue;
       shell.writeShortcutLink(link, 'update', { icon: resource, iconIndex: 0 });
     } catch { /* Shortcut updates are optional, including for machine-wide installs. */ }
   }

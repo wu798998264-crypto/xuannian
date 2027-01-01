@@ -44,7 +44,7 @@ async function verifyBundle() {
   const files = [
     ...ui.files.keys(), 'screenshot-select.html',
     ...enumerate(project, 'src').filter(file => !/^src\/(?:native\/.+\.(?:cs|m|exe)|ui\/.+\.js)$/.test(file)
-      && file !== 'src/xuannian-logo.png'),
+      && !['src/xuannian-logo.png', 'src/xuannian-tray-win.ico'].includes(file)),
     ...enumerate(project, 'integration'),
   ];
   for (const file of files) {
@@ -63,6 +63,10 @@ async function verifyBundle() {
   }
   const resourcesToCompare = build.extraResources.filter(item => item.to.startsWith('native/') || item.to.startsWith('icons/'));
   assert.equal(resourcesToCompare.filter(item => item.to.startsWith('native/')).length, 4);
+  assert.equal(resourcesToCompare.filter(item => item.to.startsWith('icons/')).length, 2);
+  assert(!entries.has('src/xuannian-tray-win.ico'));
+  const shellIcon = sha(extract('src/xuannian-logo.ico'));
+  assert.equal(shellIcon, sha(fs.readFileSync(path.join(resources, 'icons', require('../src/windows-taskbar').ICON_FILE))));
   for (const { from, to } of resourcesToCompare) {
     assert.equal(sha(fs.readFileSync(path.join(resources, to))), sha(fs.readFileSync(path.join(project, from))), to);
   }
@@ -83,7 +87,7 @@ async function verifyBundle() {
   const bytes = fs.readFileSync(archive);
   assert(!bytes.includes('xn-media-actions-') && !bytes.includes('xn-live-task-'));
   return { applicationFiles:files.length, rendererInputs:ui.included.size, mediaFiles:media.files.length, helpers:4, searchBinaries:2,
-    shellIcon:sha(extract('src/xuannian-logo.ico')), trayIcon:sha(extract('src/xuannian-tray.ico')), asarSha256:sha(bytes) };
+    shellIcon, trayIcon:sha(fs.readFileSync(path.join(resources,'icons/xuannian-tray-win.ico'))), asarSha256:sha(bytes) };
 }
 
 async function run() {

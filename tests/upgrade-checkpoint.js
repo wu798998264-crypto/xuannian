@@ -40,7 +40,22 @@ async function run() {
     assert.equal(fs.readFileSync(other, 'utf8'),'not owned');
     assert.deepEqual(fs.readdirSync(vault).filter(name=>name.startsWith('profile-9.3.5')), ['profile-9.3.5.partial-other']);
     assert.equal(fs.readFileSync(file, 'utf8'),main);
-    assert((await prepare('9.3.5')).created, 'retry succeeds without changing the original');
+    // Indexers may still have a file open after the manifest has been written.
+    const rename = fs.promises.rename;
+    let blocked = false;
+    fs.promises.rename = async (from, to) => {
+      if (!blocked && path.basename(to) === 'profile-9.3.5') {
+        blocked = true;
+        throw Object.assign(Error('temporary lock'), { code:'EPERM' });
+      }
+      return rename(from, to);
+    };
+    try {
+      const retried = await prepare('9.3.5');
+      assert(blocked && retried.created);
+      assert.equal(fs.readFileSync(path.join(retried.target, 'stable', 'xuannian-data.json'), 'utf8'), main);
+      assert.equal(fs.readFileSync(other, 'utf8'), 'not owned');
+    } finally { fs.promises.rename = rename; }
     const nestedVault = path.join(custom, 'xuannian-assets', 'notes', 'bad-checkpoints');
     await assert.rejects(prepareUpgradeCheckpoint({ profile, vault:nestedVault, version:'9.3.6', includeAssets:true }),/附件目录/);
     assert(!fs.existsSync(nestedVault));

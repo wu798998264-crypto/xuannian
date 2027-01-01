@@ -39,6 +39,7 @@ const benchmarks = [
 const ui = [
   desktop('editable-context-menu-electron.js', 'context menu probe passed'),
   desktop('fullscreen-permission-probe.js', 'permission probe passed'),
+  desktop('screenshot-selection-electron.cjs', 'SCREENSHOT_PIXELS_OK'),
   node('login-preference-electron.js', 'Login preference verified'),
   desktop('favorites-preview-electron.js', 'FAVORITE_PREVIEW_OK'),
   node('video-task-electron.cjs', 'VIDEO_TASK_OK'),

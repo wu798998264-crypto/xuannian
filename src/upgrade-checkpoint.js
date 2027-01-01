@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { writeJsonAtomicSync } = require('./data-persistence');
+const { writeJsonAtomicSync, renameWithRetry } = require('./data-persistence');
 
 const MAIN = 'xuannian-data.json';
 const JOURNAL = 'xuannian-records.json';
@@ -224,7 +224,7 @@ async function prepareUpgradeCheckpoint({ profile, vault, version, includeAssets
       manifest.roots.push({ folder, source, files });
     }
     writeJsonAtomicSync(path.join(staging, 'manifest.json'), JSON.stringify(manifest), { backup: false });
-    await fs.promises.rename(staging, target);
+    await renameWithRetry(staging, target);
     return { created: true, target, state };
   } catch (error) {
     // Only remove our exclusively created, unpublished scratch directory.

@@ -18,7 +18,7 @@ function temporaryPath(file, label = 'tmp') {
   return `${file}.${label}-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-async function replaceFile(source, target) {
+async function renameWithRetry(source, target) {
   // Windows may briefly lock a file being indexed. Never unlink a valid
   // destination to work around a rename failure: a second failure would
   // otherwise leave neither the old nor the new version in place.
@@ -46,7 +46,7 @@ async function createBackup(file) {
   const backupTemp = temporaryPath(backup, 'tmp');
   try {
     await fs.promises.copyFile(file, backupTemp);
-    await replaceFile(backupTemp, backup);
+    await renameWithRetry(backupTemp, backup);
   } finally {
     await fs.promises.unlink(backupTemp).catch(() => {});
   }
@@ -97,7 +97,7 @@ async function writeJsonAtomic(file, serialized, options = {}) {
     await handle.close();
     handle = null;
     if (options.backup !== false) await createBackup(target);
-    await replaceFile(temp, target);
+    await renameWithRetry(temp, target);
   } finally {
     if (handle) await handle.close().catch(() => {});
     await fs.promises.unlink(temp).catch(() => {});
@@ -251,6 +251,7 @@ class CoalescedAtomicJsonWriter {
 }
 
 module.exports = {
+  renameWithRetry,
   CoalescedAtomicJsonWriter,
   readJsonWithRecoverySync,
   writeJsonAtomic,

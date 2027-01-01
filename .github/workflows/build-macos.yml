@@ -59,13 +59,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p build/mac/icon.iconset
-          source=src/xuannian-logo-256.png
-          for size in 16 32 128 256 512; do
-            sips -z "$size" "$size" "$source" --out "build/mac/icon.iconset/icon_${size}x${size}.png"
-            double=$((size * 2))
-            sips -z "$double" "$double" "$source" --out "build/mac/icon.iconset/icon_${size}x${size}@2x.png"
-          done
+          npx electron scripts/create-windows-tray.cjs --mac
+          test -s build/mac/icon.iconset/icon_512x512@2x.png
           iconutil -c icns build/mac/icon.iconset -o build/mac/icon.icns
       - name: Create macOS configuration
         if: ${{ !inputs.checks_only }}
@@ -83,6 +78,7 @@ jobs:
           test -n "$app"
           node scripts/macos-after-sign.cjs "$app" "$version" "$ARCH"
           export XUANNIAN_TEST_BUNDLE="$PWD/$app/Contents/Resources/app.asar"
+          npx electron tests/screenshot-selection-electron.cjs
           XUANNIAN_MEDIA_SCREENSHOTS="$RUNNER_TEMP/media-actions" npx electron tests/media-actions-electron.cjs
           node tests/favorites-transfer-electron.js export "$RUNNER_TEMP/favorites.zip"
           node tests/favorites-transfer-electron.js import "$RUNNER_TEMP/favorites.zip"

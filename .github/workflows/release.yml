@@ -60,6 +60,15 @@ jobs:
         run: npm run test:endurance:smoke
       - name: Build Windows packages
         run: npm run dist:all
+      - name: Verify packaged screenshot selection and Windows icons
+        shell: pwsh
+        run: |
+          $env:XUANNIAN_TEST_BUNDLE = (Resolve-Path 'dist-win/win-unpacked/resources/app.asar').Path
+          node tests/windows-taskbar.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npx electron tests/screenshot-selection-electron.cjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npx electron tests/media-actions-electron.cjs
       - name: Verify Windows update metadata
         shell: pwsh
         run: |
